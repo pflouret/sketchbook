@@ -33,6 +33,14 @@ The user commits themselves; don't commit unless asked.
   out instead of being drawn over its neighbour. Seed 5 / 60 years: 4 rings pinched over 15–49% of the circumference
   before narrowing the sectors. Ring shapes change the ray count, so seeds shift again.
 
+## Bark edge
+- `growBark`: outer line now has flaky plates, `plates = max(8, circumference / max(6·thickness, 12))`, scallop
+  `1 − 0.6·(2·frac(u) − 1)²` with `u = a·plates/2π + 0.8·noise` (cusps where plates meet); subtle at the
+  default 1% bark thickness.
+- `bareBark(center, inner, outer, SplittableRandom(seed + 41))`: half the trees lose bark over 1–3 arcs of
+  `0.12 + 0.5·rand²` rad (kept 0.2 apart); both bark lines are cut there and each arc end gets a short jagged
+  edge from the outer line down to the inner one (added to `Tree.outerBark`).
+
 ## Medullary rays (ring discontinuities, not drawn lines)
 - `Ray(angle, start, end, id)`; `growRays(rings, raySpacing, idBase)` keeps ~one ray per `raySpacing` px of
   circumference; 50% run to the last ring. idBase 6000 for shared rings, 20000 + 5000·p for stems.
@@ -146,7 +154,7 @@ script printing `sourceSets.main.runtimeClasspath.asPath`.
 2. Latewood gradient: done (`latewoodFractions`).
 3. Ticks as sectoral stain streaks: done (`stain`), noise-based rather than tied to the ray positions.
 4. Small checks: done (pith stars, bark checks, torn edges). Surface hairlines all over were left out.
-5. Knots: done. 6. Heartwood edge: done. 7. Pinching rings: done. Next: 8 broken bark edge.
+5. Knots: done. 6. Heartwood edge: done. 7. Pinching rings: done. 8. Broken bark edge: done.
 
 ## Possible next steps
 - Tune ray threshold/range (0.45/0.2), bulge amp/reach/gap, drought threshold, climate range.

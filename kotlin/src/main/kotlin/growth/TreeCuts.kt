@@ -225,10 +225,11 @@ class TreeCuts : ProcessingAppK() {
             RingLines(it.latewood, ringLines, clip(it.early), dropTicksInKnots(ticks, knots))
         }
         val checks = clip(growChecks(center, pithCenters, trunkR, outer, maxR))  // last: keeps the rest of the random sequence
+        val (bareArcs, barkEdges) = bareBark(center, inner, outer, java.util.SplittableRandom(seed + 41))
         return Tree(
             ringLines,
-            clip(ringPolylines(center, inner, listOf())),
-            clip(ringPolylines(center, outer, listOf())),
+            clip(ringPolylines(center, inner, bareArcs)),
+            clip(ringPolylines(center, outer, bareArcs) + barkEdges),
             cracks.map { crackOutline(it, outer) },
             checks,
             knots.flatMap { knotLines(it) }.flatMap { clipToCracks(it, cracks) },
@@ -349,6 +350,7 @@ class TreeCuts : ProcessingAppK() {
      * comes from |2n - 1| noise: wide plateaus with sharp V-shaped fissures where n crosses 0.5.
      */
     private fun growBark(cambium: FloatArray, thickness: Float): Pair<FloatArray, FloatArray> {
+        val plates = max(8, (TWO_PI * cambium.average() / max(6f * thickness, 12f)).toInt())
         val inner = FloatArray(samples) { j ->
             val a = TWO_PI * j / samples
             cambium[j] + thickness * (0.12f + 0.1f * noise(100 + cos(a) * 3f, 100 + sin(a) * 3f))
@@ -359,10 +361,44 @@ class TreeCuts : ProcessingAppK() {
             val sa = sin(a)
             val swell = 0.5f + noise(200 + ca * 2f, 200 + sa * 2f)
             val fissure = constrain(abs(2 * noise(300 + ca * 10f, 300 + sa * 10f) - 1) * 3f, 0f, 1f)
-            inner[j] + max(1.5f, thickness * swell * sqrt(fissure))
+            // flaky plates: a scallop per plate, with a cusp where two plates meet
+            val u = a * plates / TWO_PI + 0.8f * noise(400 + ca * 4f, 400 + sa * 4f)
+            val scallop = 1 - 0.6f * sq(2 * (u - floor(u)) - 1)
+            inner[j] + max(1.5f, thickness * swell * sqrt(fissure) * scallop)
         }, 1)
 
         return inner to outer
+    }
+
+    /**
+     * Where the bark has broken off, in about half the trees: 1–3 arcs left out of both bark lines,
+     * and at each end of an arc a short jagged edge stepping down from the outer line to the inner
+     * one, where the bark plate snapped.
+     */
+    private fun bareBark(center: PVector, inner: FloatArray, outer: FloatArray, rnd: java.util.SplittableRandom): Pair<List<Pair<Float, Float>>, List<FloatArray>> {
+        fun f() = rnd.nextDouble().toFloat()
+        if (f() > 0.5f) return listOf<Pair<Float, Float>>() to listOf()
+        val arcs = mutableListOf<Pair<Float, Float>>()
+        repeat(1 + rnd.nextInt(3)) {
+            val a0 = f() * TWO_PI
+            val a1 = a0 + 0.12f + 0.5f * f() * f()
+            if (arcs.none { (b0, b1) -> a0 < b1 + 0.2f && b0 < a1 + 0.2f }) arcs.add(a0 to a1)
+        }
+        val edges = arcs.flatMap { (a0, a1) ->
+            listOf(a0, a1).map { a ->
+                val pts = mutableListOf<Float>()
+                val steps = 4
+                for (m in 0..steps) {
+                    val t = m / steps.toFloat()
+                    val r = lerp(ringAt(outer, a.mod(TWO_PI)), ringAt(inner, a.mod(TWO_PI)), t)
+                    // jag the snapped edge sideways, ends pinned to the bark lines
+                    val jag = if (m == 0 || m == steps) 0f else (f() - 0.5f) * 3f
+                    pts.add(center.x + r * cos(a + jag / r)); pts.add(center.y + r * sin(a + jag / r))
+                }
+                pts.toFloatArray()
+            }
+        }
+        return arcs to edges
     }
 
     /**
