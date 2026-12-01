@@ -57,6 +57,7 @@ class TreeCuts : ProcessingAppK() {
         val cracks: List<FloatArray>,
         val checks: List<FloatArray>,  // hairline checks: single open polylines
         val knots: List<FloatArray>,  // each knot's outline and its own rings, closed polylines
+        val heartwood: List<FloatArray>,  // the heartwood's edge, if it shows
     )
 
     /**
@@ -84,7 +85,7 @@ class TreeCuts : ProcessingAppK() {
     /** A medullary ray, active from year [start] to [end]. [id] keys its per-year noise. */
     private class Ray(val angle: Float, val start: Int, val end: Int, val id: Float)
 
-    @Volatile private var tree = Tree(listOf(), listOf(), listOf(), listOf(), listOf(), listOf())
+    @Volatile private var tree = Tree(listOf(), listOf(), listOf(), listOf(), listOf(), listOf(), listOf())
 
     override fun settings() {
         size(SIZE.width, SIZE.height, P2D)
@@ -124,6 +125,9 @@ class TreeCuts : ProcessingAppK() {
         stroke(20f, 180f)
         strokeWeight(0.8f)
         tree.knots.forEach(::drawPath)
+        stroke(0f, 120f)
+        strokeWeight(0.6f)
+        tree.heartwood.forEach(::drawPath)
     }
 
     private fun drawBark(tree: Tree) {
@@ -228,6 +232,7 @@ class TreeCuts : ProcessingAppK() {
             cracks.map { crackOutline(it, outer) },
             checks,
             knots.flatMap { knotLines(it) }.flatMap { clipToCracks(it, cracks) },
+            clip(growHeartwood(center, rings, trunkR, java.util.SplittableRandom(seed + 29))),
         )
     }
 
@@ -538,6 +543,7 @@ class TreeCuts : ProcessingAppK() {
         }
         layer("cracks", 1f) { polylines(tree.cracks); polylines(tree.checks) }
         layer("knots", 0.8f) { polylines(tree.knots) }
+        layer("heartwood", 0.6f) { polylines(tree.heartwood) }
         sb.append("</svg>\n")
         val file = makeSketchFilename("%s_####_layers.svg")
         java.io.File(file).writeText(sb.toString())
@@ -710,6 +716,31 @@ class TreeCuts : ProcessingAppK() {
             knots.add(Knot(center, angle, rc, a, b, 11000f + 17f * k))
         }
         return knots
+    }
+
+    /**
+     * The heartwood's edge in 70% of trees: a closed line a quarter to two fifths of the way out
+     * that doesn't quite follow the rings, wandering a ring or so in and out of the one it's near
+     * (fractional ring index from noise round the trunk), as the pinkish core does in the photos.
+     */
+    private fun growHeartwood(center: PVector, rings: List<FloatArray>, trunkR: Float, rnd: java.util.SplittableRandom): List<FloatArray> {
+        if (rnd.nextDouble() > 0.7) return listOf()
+        // with several stems, round them all (ring 0 is the stems' envelope)
+        val target = max(trunkR * (0.22f + 0.18f * rnd.nextDouble().toFloat()), rings[0].max())
+        val k = rings.indexOfFirst { it.average() >= target }
+        if (k < 2 || k > rings.size - 3) return listOf()
+        val id = 12000f + rnd.nextInt(1000)
+        val pts = FloatArray(2 * (samples + 1))
+        for (j in 0..samples) {
+            val a = TWO_PI * j / samples
+            val f = k + 2.5f * (noise(id + 1.2f * cos(a), id + 1.2f * sin(a)) - 0.5f) +
+                0.6f * (noise(id + 50 + 6f * cos(a), id + 6f * sin(a)) - 0.5f)
+            val i0 = constrain(floor(f), 0, rings.size - 2)
+            val r = lerp(rings[i0][j % samples], rings[i0 + 1][j % samples], constrain(f - i0, 0f, 1f))
+            pts[2 * j] = center.x + r * cos(a)
+            pts[2 * j + 1] = center.y + r * sin(a)
+        }
+        return listOf(pts)
     }
 
     /** Half the knot's radial extent at [t] px across it, for an oval [a] by [b]. */

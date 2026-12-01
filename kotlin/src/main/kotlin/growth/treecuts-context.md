@@ -49,7 +49,7 @@ The user commits themselves; don't commit unless asked.
   that miss every stem are interpolated, leaving a straight-edged gap that shows as a white sliver in some
   3-pith seeds). It is ring 0 (not drawn) of the shared rings for the remaining years.
 - `overlapCuts`: a stem's ring is cut where it runs into another stem's same-year ring.
-- `Tree(rings: List<RingLines(latewood, lines, early, ticks)>, innerBark, outerBark, cracks, checks, knots)`; the bark strokes (radial hatching in the bark) were removed.
+- `Tree(rings: List<RingLines(latewood, lines, early, ticks)>, innerBark, outerBark, cracks, checks, knots, heartwood)`; the bark strokes (radial hatching in the bark) were removed.
 - The pith-count `random()` call changed the random sequence: seeds from before it give different trees.
 
 ## Drying cracks (`growCracks`, last in the random sequence)
@@ -83,6 +83,13 @@ The user commits themselves; don't commit unless asked.
   `clipOut` removes what's inside. Ticks with an end inside a knot are dropped (`dropTicksInKnots`).
 - `knotLines`: outline + 2–3 inner rings (shifted a bit towards the pith), `Tree.knots`, drawn at 0.8, exported
   as layer "6 knots". `clipToCracks` is now `clipOut(p, inside)` with a crack predicate.
+
+## Heartwood edge
+- `growHeartwood(center, rings, trunkR, SplittableRandom(seed + 29))`: 70% of trees; ring k nearest
+  `max(trunkR·(0.22..0.4), stems' envelope max)` (skipped if k < 2 or within 2 of the last), then a closed line
+  at fractional ring index `k + 2.5·(noise on 1.2·(cos, sin) − 0.5) + 0.6·(noise on 6·(cos, sin) − 0.5)`, so it
+  drifts across a ring or so. Bent round knots, clipped to cracks. `Tree.heartwood`, drawn at 0.6 / alpha 120,
+  layer "7 heartwood".
 
 ## Ring ticks
 - `ticks(paths, spacing, length, cracks, center, trunkR)`: short segments from each (clipped) ring line inwards
@@ -131,7 +138,7 @@ script printing `sourceSets.main.runtimeClasspath.asPath`.
 2. Latewood gradient: done (`latewoodFractions`).
 3. Ticks as sectoral stain streaks: done (`stain`), noise-based rather than tied to the ray positions.
 4. Small checks: done (pith stars, bark checks, torn edges). Surface hairlines all over were left out.
-5. Knots: done. Next: 6 heartwood boundary, 7 rings pinching out, 8 broken bark edge.
+5. Knots: done. 6. Heartwood edge: done. Next: 7 rings pinching out, 8 broken bark edge.
 
 ## Possible next steps
 - Tune ray threshold/range (0.45/0.2), bulge amp/reach/gap, drought threshold, climate range.
