@@ -34,7 +34,10 @@ The user commits themselves; don't commit unless asked.
   - bulge outward near the ray: `amp = 3*st * constrain(meanR/80, 0.1, 1)` px, reach `(3 + 8*st)` px, falloff
     `(1-|da|/reach)^2`, per-side skew `2*noise(id+50, k*0.7) - 1`; clamped to `0.45 * gap to next ring`
     (`outside` for the last ring: inner bark, or last stem ring + half a width).
-  - cut: half-width `(0.6 + 1.2*st)` px; earlywood lines (lerp 0.35/0.7 between bent rings) share the cuts.
+  - cut: half-width `(0.6 + 1.2*st)` px; the faint lines share the cuts.
+- Faint lines in each year (`RingLines.early`, the "earlywood" export layer) shade the latewood:
+  `latewoodFractions` puts n = round(band·width/1.8) (0..5) lines at `1 - band·(m/n)^1.3` between the
+  previous and this (bent) ring, `band = 0.25 + 0.2·latewood`, so they bunch towards the ring line.
 - `ringPolylines(center, r, cuts)`: open x,y polylines with interpolated endpoints at cut edges; merges
   overlapping/wrapping cuts.
 
@@ -100,8 +103,7 @@ script printing `sourceSets.main.runtimeClasspath.asPath`.
 
 ## Improvements from the reference photos (`~/Downloads/woodcut images`, 64 pine slices), doing 1–4 one at a time
 1. Age trend in ring widths: done (above).
-2. Latewood gradient: 2–5 lines per ring bunching towards the ring line, count by year width (instead of the
-   fixed 0.35/0.7 earlywood lines). Not hatching (rejected before).
+2. Latewood gradient: done (`latewoodFractions`).
 3. Ticks as sectoral stain streaks: noise over angle gates them, sitting in the latewood, some running across
    2–4 rings, reusing ray positions.
 4. Small checks: pith star (3–6 hairlines round the pith), short checks in from the bark (5–20% of the radius),

@@ -63,11 +63,11 @@ class TreeCuts : ProcessingAppK() {
      */
     private class Crack(val center: PVector, val angle: Float, val r0: Float, val r1: Float, val width: Float, val wander: Float, val id: Float)
 
-    /** One year's ring, ready to stroke: open x, y polylines for the ring and its faint earlywood lines. */
+    /** One year's ring, ready to stroke: open x, y polylines for the ring and the faint lines shading its latewood. */
     private class RingLines(
         val latewood: Float,
         val lines: List<FloatArray>,
-        val early: List<FloatArray>,
+        val early: List<FloatArray>,  // the latewood shading lines (the "earlywood" layer in the export)
         val ticks: FloatArray = floatArrayOf(),  // x0, y0, x1, y1 per tick across the ring line
     )
 
@@ -403,13 +403,27 @@ class TreeCuts : ProcessingAppK() {
             }.map { (hw, ray) -> ray.angle - hw to ray.angle + hw } + if (k == 0) listOf() else extraCuts(k)
         }
         return (1..last).map { k ->
+            val lw = latewood[firstYear + k]
             RingLines(
-                latewood[firstYear + k],
+                lw,
                 ringPolylines(center, bent[k], cuts[k]),
-                // faint lines inside the year, interpolated so they can't cross the ring lines
-                floatArrayOf(0.35f, 0.7f).flatMap { ringPolylines(center, lerpRing(bent[k - 1], bent[k], it), cuts[k]) },
+                latewoodFractions(bent[k - 1], bent[k], lw).flatMap { ringPolylines(center, lerpRing(bent[k - 1], bent[k], it), cuts[k]) },
             )
         }
+    }
+
+    /**
+     * Where the faint lines inside a year go, as fractions of the way from the [inner] ring to the
+     * [outer] one. In the wood the dark latewood fades in gradually from the inside and ends sharply
+     * at the ring line, so the lines fill the outer part of the year (more of it for darker
+     * latewood) and bunch up towards the ring line. As many as fit ~1.8 px apart on average, up to
+     * five, so tight rings get one or none. Interpolated between rings, so they can't cross them.
+     */
+    private fun latewoodFractions(inner: FloatArray, outer: FloatArray, latewood: Float): List<Float> {
+        val width = (outer.average() - inner.average()).toFloat()
+        val band = 0.25f + 0.2f * latewood  // share of the year that's latewood
+        val n = constrain(round(band * width / 1.8f), 0, 5)
+        return (1..n).map { m -> 1 - band * pow(m / n.toFloat(), 1.3f) }
     }
 
     /** A ring as open polylines, with the angular intervals in [cuts] left out. */
