@@ -195,12 +195,13 @@ class TreeCuts : ProcessingAppK() {
         val rays = growRays(rings, params.raySpacing, 6000f)
         val (inner, outer) = growBark(rings.last(), maxR * barkThickness)
         lines += cutRings(center, rings, inner, rays, stemYears, latewood)
-        val cracks = growCracks(center, rings.last().average().toFloat(), outer, maxR)
+        val trunkR = rings.last().average().toFloat()
+        val cracks = growCracks(center, trunkR, outer, maxR)
         fun clip(paths: List<FloatArray>) = paths.flatMap { clipToCracks(it, cracks) }
         return Tree(
             lines.map {
                 val ringLines = clip(it.lines)
-                RingLines(it.latewood, ringLines, clip(it.early), ticks(ringLines, params.tickSpacing, params.tickLength, cracks))
+                RingLines(it.latewood, ringLines, clip(it.early), ticks(ringLines, params.tickSpacing, params.tickLength, cracks, center, trunkR))
             },
             clip(ringPolylines(center, inner, listOf())),
             clip(ringPolylines(center, outer, listOf())),
@@ -533,7 +534,7 @@ class TreeCuts : ProcessingAppK() {
      * length. Ring polylines run by increasing angle, so (-dy, dx) points towards the ring's centre.
      * Ticks that would reach into a crack are dropped.
      */
-    private fun ticks(paths: List<FloatArray>, spacing: Float, length: Float, cracks: List<Crack>): FloatArray {
+    private fun ticks(paths: List<FloatArray>, spacing: Float, length: Float, cracks: List<Crack>, center: PVector, trunkR: Float): FloatArray {
         if (length <= 0f) return floatArrayOf()
         val out = mutableListOf<Float>()
         for (p in paths) {
@@ -548,9 +549,11 @@ class TreeCuts : ProcessingAppK() {
                     val t = (next - travelled) / seg
                     val x = p[k - 2] + dx * t
                     val y = p[k - 1] + dy * t
-                    // length from 2D noise over the canvas, so neighbouring ticks (across rings too)
-                    // are similar: patches of long ticks fading into short ones
-                    val l = length * constrain(map(noise(8000 + x * 0.015f, 8000 + y * 0.015f), 0.25f, 0.75f, 0.1f, 1f), 0.1f, 1f)
+                    val l = length * stain(x, y, center, trunkR)
+                    if (l < 0.3f) {  // too short to see; leave it out of the plot
+                        next += spacing * random(0.6f, 1.4f)
+                        continue
+                    }
                     val ix = x - dy / seg * l
                     val iy = y + dx / seg * l
                     if (cracks.none { inCrack(it, ix, iy) }) {
@@ -562,6 +565,25 @@ class TreeCuts : ProcessingAppK() {
             }
         }
         return out.toFloatArray()
+    }
+
+    /**
+     * How long the ticks are at x, y, 0..2 times the tick length. In the wood the dark flecks are blue stain and resin
+     * following the rays: radial streaks a few px wide that run across several rings, clustered in
+     * a few wedge-shaped sectors. Both noises are sampled round a circle (3D noise on cos, sin of
+     * the angle, so there's no seam) and stretched along the radius; between the sectors only a
+     * faint sprinkle of short ticks is left.
+     */
+    private fun stain(x: Float, y: Float, center: PVector, trunkR: Float): Float {
+        val a = atan2(y - center.y, x - center.x)
+        val r = dist(x, y, center.x, center.y)
+        val ca = cos(a)
+        val sa = sin(a)
+        val fine = trunkR / 10f  // streaks ~10 px wide at the bark, narrower inwards
+        val streak = constrain((noise(8000 + fine * ca, 8000 + fine * sa, r / 100f) - 0.45f) / 0.2f, 0f, 1f)
+        val sector = constrain((noise(8500 + 1.3f * ca, 8500 + 1.3f * sa, r / 250f) - 0.42f) / 0.16f, 0f, 1f)
+        val sprinkle = 0.5f * noise(9000 + x * 0.05f, 9000 + y * 0.05f)
+        return max(2f * streak * sector, sprinkle)  // up to twice the tick length in a streak
     }
 
     private fun drawPath(p: FloatArray) = withShape { for (k in p.indices step 2) vertex(p[k], p[k + 1]) }

@@ -63,10 +63,13 @@ The user commits themselves; don't commit unless asked.
   `center`; `drawRing` was removed).
 
 ## Ring ticks
-- `ticks(paths, spacing, length, cracks)`: short segments from each (clipped) ring line inwards (normal (-dy, dx), since ring polylines run by increasing angle),
-  every `tickSpacing` px of arc (±40% jitter), length `tickLength * map(noise(8000 + x*0.015, 8000 + y*0.015), 0.25, 0.75, 0.1, 1)` (2D Perlin over the canvas); dropped if the inner end
-  is in a crack. Stored per ring as `RingLines.ticks` (x0,y0,x1,y1…), drawn with `beginShape(LINES)` in the
-  ring's colour at weight 0.5. Computed after the cracks, so they don't change the rest of the random sequence.
+- `ticks(paths, spacing, length, cracks, center, trunkR)`: short segments from each (clipped) ring line inwards
+  (normal (-dy, dx), since ring polylines run by increasing angle), every `tickSpacing` px of arc (±40% jitter),
+  dropped if the inner end is in a crack or the tick is under 0.3 px. Stored per ring as `RingLines.ticks`
+  (x0,y0,x1,y1…), drawn with `beginShape(LINES)` at weight 0.5. Computed after the cracks.
+- Length = `tickLength * stain(x, y, center, trunkR)` (0..2), modelled on blue stain / resin flecks: radial
+  streaks (3D noise on `trunkR/10 * (cos a, sin a)`, `r/100`, threshold 0.45..0.65) times wedge-shaped sectors
+  (same on `1.3 * (cos a, sin a)`, `r/250`, 0.42..0.58), times 2; elsewhere a sprinkle `0.5 * noise(xy * 0.05)`.
 - Sliders: tick spacing 1–50 (6), tick length 0–10 (2.5; 0 = off). ~11k ticks on a 60-year tree at defaults.
 
 ## Layered SVG export
@@ -104,8 +107,7 @@ script printing `sourceSets.main.runtimeClasspath.asPath`.
 ## Improvements from the reference photos (`~/Downloads/woodcut images`, 64 pine slices), doing 1–4 one at a time
 1. Age trend in ring widths: done (above).
 2. Latewood gradient: done (`latewoodFractions`).
-3. Ticks as sectoral stain streaks: noise over angle gates them, sitting in the latewood, some running across
-   2–4 rings, reusing ray positions.
+3. Ticks as sectoral stain streaks: done (`stain`), noise-based rather than tied to the ray positions.
 4. Small checks: pith star (3–6 hairlines round the pith), short checks in from the bark (5–20% of the radius),
    optional hairlines; torn edges on the big cracks. Cracks layer.
 Later maybe: knots in a whorl, heartwood boundary, rings pinching out, broken bark edge.
