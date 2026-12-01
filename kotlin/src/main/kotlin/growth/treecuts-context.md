@@ -5,7 +5,12 @@ File: `kotlin/src/main/kotlin/growth/TreeCuts.kt`, a tree-ring growth sketch (ri
 The user commits themselves; don't commit unless asked.
 
 ## Noise (`yearWidths`, `grow`)
-- Climate (ring width): `map(noise(1000 + i*0.15), 0.25, 0.75, 0.5, 1.5)`.
+- Climate: `map(noise(1000 + i*0.15), 0.25, 0.75, 0.5, 1.5)`; latewood darkness uses it as is, ring width
+  only half of its swing (`1 + 0.5*(climate - 1)`, then the drought factor), ~±25% like the reference slices.
+- Age trend (`ageTrend(i, taper)`, replaced the old `pow(t, taper)` taper; measured off a reference slice with
+  rings ~85/45/32 px over years 1–6/7–12/13–20): ramp `0.4 + 0.6*min(1, i/2)` (narrow first ring), then
+  `floor + (1-floor)*exp(-max(0, i-5)/4)` with `floor = taper³`. In absolute years, so old trees get a small
+  wide core and many tight rings. Widths are normalised to maxR afterwards.
 - Droughts: `drought = constrain((noise(2000 + i*0.6) - 0.66) / 0.08, 0, 1)`, `climate *= 1 - 0.65*drought`.
 - Latewood jitter: `0.3 * (noise(3000 + i*0.7) - 0.5)`.
 - Lean: `lean0 + 3 * (noise(4000 + i*0.04) - 0.5)`; `lean0 = random(TWO_PI)`.
@@ -92,6 +97,16 @@ script printing `sourceSets.main.runtimeClasspath.asPath`.
 - Output must stay SVG-path friendly (plotter).
 - draw() reads only the immutable `Tree` snapshot.
 - Commit messages prefixed `[growth] ...`.
+
+## Improvements from the reference photos (`~/Downloads/woodcut images`, 64 pine slices), doing 1–4 one at a time
+1. Age trend in ring widths: done (above).
+2. Latewood gradient: 2–5 lines per ring bunching towards the ring line, count by year width (instead of the
+   fixed 0.35/0.7 earlywood lines). Not hatching (rejected before).
+3. Ticks as sectoral stain streaks: noise over angle gates them, sitting in the latewood, some running across
+   2–4 rings, reusing ray positions.
+4. Small checks: pith star (3–6 hairlines round the pith), short checks in from the bark (5–20% of the radius),
+   optional hairlines; torn edges on the big cracks. Cracks layer.
+Later maybe: knots in a whorl, heartwood boundary, rings pinching out, broken bark edge.
 
 ## Possible next steps
 - Tune ray threshold/range (0.45/0.2), bulge amp/reach/gap, drought threshold, climate range.

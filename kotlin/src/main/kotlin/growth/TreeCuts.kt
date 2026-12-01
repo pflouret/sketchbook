@@ -17,7 +17,7 @@ class TreeCuts : ProcessingAppK() {
     private var years: Int by LazyGuiControlDelegate("sliderInt", "", 60, 1, 100)
     private var barkThickness: Float by LazyGuiControlDelegate("slider", "", 0.01f, 0.01f, 0.1f)  // fraction of the trunk radius
     private var eccentricity: Float by LazyGuiControlDelegate("slider", "", 0f, 0f, 1f)
-    private var taper: Float by LazyGuiControlDelegate("slider", "", 0.7f, 0.2f, 1f)  // 1 = even ring widths, lower = wide young rings, narrow old ones
+    private var taper: Float by LazyGuiControlDelegate("slider", "", 0.7f, 0.2f, 1f)  // 1 = even ring widths, lower = old rings narrower than the young ones (floor taper³)
     private var raySpacing: Float by LazyGuiControlDelegate("slider", "", 14f, 3f, 100f)  // px of circumference per ray
     private var tickSpacing: Float by LazyGuiControlDelegate("slider", "", 0.9f, 0.05f, 5f)  // px along the ring between ticks
     private var tickLength: Float by LazyGuiControlDelegate("slider", "", 2.5f, 0f, 10f)  // px, 0 = no ticks
@@ -672,7 +672,7 @@ class TreeCuts : ProcessingAppK() {
     }
 
     /**
-     * Mean ring width per year: age taper times a "climate", scaled to maxR. Climate, droughts and
+     * Mean ring width per year: age trend ([ageTrend]) times a "climate", scaled to maxR. Climate, droughts and
      * latewood darkness all come from 1D Perlin noise over time, so neighbouring years are
      * correlated (good runs, bad runs) and a drought ramps in and recovers over a couple of years.
      */
@@ -684,10 +684,25 @@ class TreeCuts : ProcessingAppK() {
             climate *= 1 - 0.65f * drought
             val jitter = 0.3f * (noise(3000 + i * 0.7f) - 0.5f)
             latewood[i + 1] = constrain(1.2f - 0.8f * climate + jitter, 0f, 1f)
-            (pow((i + 1f) / years, taper) - pow(i.toFloat() / years, taper)) * max(climate, 0.1f)
+            // widths swing ~±25% round the age trend in the reference slices, droughts aside
+            val growth = (1 + 0.5f * (climate / (1 - 0.65f * drought) - 1)) * (1 - 0.65f * drought)
+            ageTrend(i, taper) * max(growth, 0.1f)
         }
         val scale = maxR / w.sum()
         return FloatArray(years) { w[it] * scale }
+    }
+
+    /**
+     * Relative ring width by age, measured off a reference slice (rings ~85, ~45, ~32 px wide over
+     * years 1–6, 7–12, 13–20): the first ring round the pith is narrow, then ~5 years of wide
+     * juvenile rings, then the width drops (time constant 4 years) to a floor of `taper³` of it, so
+     * the outer rings are packed tight. In years, not as a fraction of the tree's life: an old
+     * tree has a small wide-ringed core and many tight rings.
+     */
+    private fun ageTrend(i: Int, taper: Float): Float {
+        val ramp = 0.4f + 0.6f * min(1f, i / 2f)
+        val floor = taper * taper * taper
+        return ramp * (floor + (1 - floor) * exp(-max(0, i - 5) / 4f))
     }
 
     private fun smooth(r: FloatArray, k: Int) = FloatArray(samples) { j ->
