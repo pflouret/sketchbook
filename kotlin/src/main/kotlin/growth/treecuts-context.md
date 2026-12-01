@@ -49,7 +49,7 @@ The user commits themselves; don't commit unless asked.
   that miss every stem are interpolated, leaving a straight-edged gap that shows as a white sliver in some
   3-pith seeds). It is ring 0 (not drawn) of the shared rings for the remaining years.
 - `overlapCuts`: a stem's ring is cut where it runs into another stem's same-year ring.
-- `Tree(rings: List<RingLines(latewood, lines, early, ticks)>, innerBark, outerBark, cracks)`; the bark strokes (radial hatching in the bark) were removed.
+- `Tree(rings: List<RingLines(latewood, lines, early, ticks)>, innerBark, outerBark, cracks, checks)`; the bark strokes (radial hatching in the bark) were removed.
 - The pith-count `random()` call changed the random sequence: seeds from before it give different trees.
 
 ## Drying cracks (`growCracks`, last in the random sequence)
@@ -61,6 +61,15 @@ The user commits themselves; don't commit unless asked.
   crossings so pieces end exactly on the edges (closed rings cut once stay one piece). `crackOutline` draws
   the two edges as one V-shaped open polyline. `Tree` now holds bark/cracks as polyline lists (no
   `center`; `drawRing` was removed).
+
+## Hairline checks and torn edges
+- `growChecks(center, piths, trunkR, outerBark, maxR)`, called last (after the ticks) so the rest of the random
+  sequence is unchanged: per pith with p=0.7 a star of 3–6 hairlines from r=1.5 out to `trunkR·(0.03..0.12)`;
+  2–9 checks in from the outer bark, length `trunkR·(0.05 + 0.22·random²)`. Single polylines with a noise wander
+  (6 px·scale, faded in near the pith), clipped to the big cracks. `Tree.checks`, drawn at weight 0.6, exported
+  in the "5 cracks" layer.
+- Big cracks have torn edges: `edgeHalfWidth(c, r, sign)` gives each side its own jitter (±35% plus a
+  ±0.6 px splinter noise); used by both `inCrack` and `crackOutline` (now stepped every 0.75 px).
 
 ## Ring ticks
 - `ticks(paths, spacing, length, cracks, center, trunkR)`: short segments from each (clipped) ring line inwards
@@ -108,8 +117,7 @@ script printing `sourceSets.main.runtimeClasspath.asPath`.
 1. Age trend in ring widths: done (above).
 2. Latewood gradient: done (`latewoodFractions`).
 3. Ticks as sectoral stain streaks: done (`stain`), noise-based rather than tied to the ray positions.
-4. Small checks: pith star (3–6 hairlines round the pith), short checks in from the bark (5–20% of the radius),
-   optional hairlines; torn edges on the big cracks. Cracks layer.
+4. Small checks: done (pith stars, bark checks, torn edges). Surface hairlines all over were left out.
 Later maybe: knots in a whorl, heartwood boundary, rings pinching out, broken bark edge.
 
 ## Possible next steps

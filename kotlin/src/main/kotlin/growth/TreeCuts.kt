@@ -55,6 +55,7 @@ class TreeCuts : ProcessingAppK() {
         val innerBark: List<FloatArray>,  // open x, y polylines, like everything below
         val outerBark: List<FloatArray>,
         val cracks: List<FloatArray>,
+        val checks: List<FloatArray>,  // hairline checks: single open polylines
     )
 
     /**
@@ -76,7 +77,7 @@ class TreeCuts : ProcessingAppK() {
     /** A medullary ray, active from year [start] to [end]. [id] keys its per-year noise. */
     private class Ray(val angle: Float, val start: Int, val end: Int, val id: Float)
 
-    @Volatile private var tree = Tree(listOf(), listOf(), listOf(), listOf())
+    @Volatile private var tree = Tree(listOf(), listOf(), listOf(), listOf(), listOf())
 
     override fun settings() {
         size(SIZE.width, SIZE.height, P2D)
@@ -111,6 +112,8 @@ class TreeCuts : ProcessingAppK() {
         stroke(20f, 200f)
         strokeWeight(1f)
         tree.cracks.forEach(::drawPath)
+        strokeWeight(0.6f)
+        tree.checks.forEach(::drawPath)
     }
 
     private fun drawBark(tree: Tree) {
@@ -148,6 +151,7 @@ class TreeCuts : ProcessingAppK() {
         val lines = mutableListOf<RingLines>()
 
         var first = FloatArray(samples) { 1.5f }
+        var pithCenters = listOf(center)
         var stemYears = 0  // years the stems grew apart before sharing rings
         if (piths > 1) {
             // The stems start apart, so they get a head start on the trunk radius; every year is
@@ -162,6 +166,7 @@ class TreeCuts : ProcessingAppK() {
                 val d = headStart * k * random(0.85f, 1.15f)
                 PVector(center.x + d * cos(a), center.y + d * sin(a))
             }
+            pithCenters = centers
             val stems = centers.map { mutableListOf(FloatArray(samples) { 1.5f }) }
             while (stemYears < years - 1 && !grownTogether(centers, stems.map { it.last() })) {
                 val i = stemYears
@@ -198,14 +203,17 @@ class TreeCuts : ProcessingAppK() {
         val trunkR = rings.last().average().toFloat()
         val cracks = growCracks(center, trunkR, outer, maxR)
         fun clip(paths: List<FloatArray>) = paths.flatMap { clipToCracks(it, cracks) }
+        val ringLines = lines.map {
+            val ringLines = clip(it.lines)
+            RingLines(it.latewood, ringLines, clip(it.early), ticks(ringLines, params.tickSpacing, params.tickLength, cracks, center, trunkR))
+        }
+        val checks = clip(growChecks(center, pithCenters, trunkR, outer, maxR))  // last: keeps the rest of the random sequence
         return Tree(
-            lines.map {
-                val ringLines = clip(it.lines)
-                RingLines(it.latewood, ringLines, clip(it.early), ticks(ringLines, params.tickSpacing, params.tickLength, cracks, center, trunkR))
-            },
+            ringLines,
             clip(ringPolylines(center, inner, listOf())),
             clip(ringPolylines(center, outer, listOf())),
             cracks.map { crackOutline(it, outer) },
+            checks,
         )
     }
 
@@ -514,7 +522,7 @@ class TreeCuts : ProcessingAppK() {
             polylines(tree.innerBark)
             polylines(tree.outerBark)
         }
-        layer("cracks", 1f) { polylines(tree.cracks) }
+        layer("cracks", 1f) { polylines(tree.cracks); polylines(tree.checks) }
         sb.append("</svg>\n")
         val file = makeSketchFilename("%s_####_layers.svg")
         java.io.File(file).writeText(sb.toString())
@@ -622,6 +630,45 @@ class TreeCuts : ProcessingAppK() {
         return cracks
     }
 
+    /**
+     * Hairline checks, drawn as single lines: a small star of 3–6 round each pith (most trees), and
+     * a few short ones in from the bark, as in the reference slices. Both wander a little.
+     */
+    private fun growChecks(center: PVector, piths: List<PVector>, trunkR: Float, outerBark: FloatArray, maxR: Float): List<FloatArray> {
+        val scale = maxR / 400f
+        val out = mutableListOf<FloatArray>()
+        var id = 7500f
+        fun check(c: PVector, angle: Float, from: Float, to: Float) {
+            val pts = mutableListOf<Float>()
+            val step = if (to > from) 1.5f else -1.5f
+            var r = from
+            while (if (step > 0) r <= to else r >= to) {
+                // the wander fades in away from the pith, where a px of offset is a big angle
+                val off = 6f * scale * min(1f, r / (20f * scale)) *
+                    ((noise(id, r * 0.04f) - 0.5f) + 0.3f * (noise(id + 3, r * 0.4f) - 0.5f))
+                val a = angle + off / max(r, 1f)
+                pts.add(c.x + r * cos(a)); pts.add(c.y + r * sin(a))
+                r += step
+            }
+            if (pts.size >= 4) out.add(pts.toFloatArray())
+            id += 13f
+        }
+        for (p in piths) {
+            if (!prob(0.7f)) continue
+            val n = 3 + random(4).toInt()
+            val a0 = random(TWO_PI)
+            repeat(n) { k ->
+                check(p, a0 + TWO_PI * k / n + random(-0.4f, 0.4f), 1.5f, trunkR * random(0.03f, 0.12f))
+            }
+        }
+        repeat(random(2f, 10f).toInt()) {
+            val a = random(TWO_PI)
+            val r1 = ringAt(outerBark, a)
+            check(center, a, r1, r1 - trunkR * (0.05f + 0.22f * sq(random(1f))))  // mostly short, some a quarter of the way in
+        }
+        return out
+    }
+
     /** Sideways offset (px) of the crack's centre line at radius [r]: a slow wander plus a fine zigzag. */
     private fun crackSide(c: Crack, r: Float) =
         c.wander * (noise(c.id, r * 0.02f) - 0.5f) + 0.25f * c.wander * (noise(c.id + 9, r * 0.3f) - 0.5f)
@@ -637,7 +684,20 @@ class TreeCuts : ProcessingAppK() {
         if (r <= c.r0 || r > c.r1) return false
         val side = r * ((atan2(dy, dx) - c.angle + PI).mod(TWO_PI) - PI)  // px along the arc
         if (abs(side) > c.width + c.wander) return false  // cheap reject before the noise
-        return abs(side - crackSide(c, r)) < crackHalfWidth(c, r)
+        val d = side - crackSide(c, r)
+        return abs(d) < edgeHalfWidth(c, r, if (d < 0) -1f else 1f)
+    }
+
+    /**
+     * Distance from the crack's centre line to its edge on the [sign] side at radius [r]. Each side
+     * gets its own fine jitter, so the two edges don't mirror each other and look torn rather than cut.
+     */
+    private fun edgeHalfWidth(c: Crack, r: Float, sign: Float): Float {
+        val hw = crackHalfWidth(c, r)
+        if (hw <= 0f) return 0f
+        val tear = noise(c.id + 40 + 10 * sign, r * 0.35f) - 0.5f
+        val splinter = noise(c.id + 60 + 10 * sign, r * 1.5f) - 0.5f
+        return max(0f, hw * (1 + 0.7f * tear) + 1.2f * splinter * min(1f, hw))
     }
 
     /**
@@ -693,10 +753,10 @@ class TreeCuts : ProcessingAppK() {
             val pts = mutableListOf<Float>()
             var r = c.r0
             while (true) {
-                val a = c.angle + (crackSide(c, r) + sign * crackHalfWidth(c, r)) / r
+                val a = c.angle + (crackSide(c, r) + sign * edgeHalfWidth(c, r, sign)) / r
                 pts.add(c.center.x + r * cos(a)); pts.add(c.center.y + r * sin(a))
                 if (r >= ringAt(outerBark, a) || r >= c.r1) break
-                r = min(r + 1.5f, c.r1)
+                r = min(r + 0.75f, c.r1)
             }
             return pts
         }
