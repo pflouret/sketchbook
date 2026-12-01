@@ -25,6 +25,14 @@ The user commits themselves; don't commit unless asked.
   rings get smoothed over a wide angle and old rings stay detailed (the fix for jagged young rings).
 - Wobble amplitude scaled by `constrain(meanR / 80, 0.1, 1)`.
 
+## Pinching (wedging) rings
+- `growRing`: per year `stall = constrain((noise(7000 + off + i·0.5) − 0.62)/0.1)` (a handful of years); where
+  `noise(7100 + 1.5·(cos, sin), i·0.5)` is above 0.53 the year's growth is scaled by `1 − stall·sector`, so the
+  ring falls back on the previous one plus `minGap`.
+- `pinchCuts(inner, ring, k)` (k ≥ 2) cuts a ring wherever it's within 1 px of the ring inside it, so it pinches
+  out instead of being drawn over its neighbour. Seed 5 / 60 years: 4 rings pinched over 15–49% of the circumference
+  before narrowing the sectors. Ring shapes change the ray count, so seeds shift again.
+
 ## Medullary rays (ring discontinuities, not drawn lines)
 - `Ray(angle, start, end, id)`; `growRays(rings, raySpacing, idBase)` keeps ~one ray per `raySpacing` px of
   circumference; 50% run to the last ring. idBase 6000 for shared rings, 20000 + 5000·p for stems.
@@ -138,7 +146,7 @@ script printing `sourceSets.main.runtimeClasspath.asPath`.
 2. Latewood gradient: done (`latewoodFractions`).
 3. Ticks as sectoral stain streaks: done (`stain`), noise-based rather than tied to the ray positions.
 4. Small checks: done (pith stars, bark checks, torn edges). Surface hairlines all over were left out.
-5. Knots: done. 6. Heartwood edge: done. Next: 7 rings pinching out, 8 broken bark edge.
+5. Knots: done. 6. Heartwood edge: done. 7. Pinching rings: done. Next: 8 broken bark edge.
 
 ## Possible next steps
 - Tune ray threshold/range (0.45/0.2), bulge amp/reach/gap, drought threshold, climate range.

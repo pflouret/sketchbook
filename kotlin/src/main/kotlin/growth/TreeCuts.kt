@@ -246,6 +246,8 @@ class TreeCuts : ProcessingAppK() {
         // smoothing window of ~8px of arc: a few samples on old rings, a wide angle on young ones
         val k = constrain((8f / (TWO_PI * max(meanR, 1f) / samples)).toInt(), 3, samples / 8)
         val prev = smooth(old, k)
+        // in a few years growth stops over part of the trunk, so the ring pinches out against the last
+        val stall = constrain((noise(7000 + off + i * 0.5f) - 0.62f) / 0.1f, 0f, 1f)
         val grown = smooth(FloatArray(samples) { j ->
             val a = TWO_PI * j / samples
             val ca = cos(a)
@@ -254,7 +256,8 @@ class TreeCuts : ProcessingAppK() {
             val lobes = 0.4f + 1.2f * noise(5 + off + ca * 1.2f, 5 + sa * 1.2f, i * 0.06f)
             val ecc = 1 + eccentricity * cos(a - lean)
             val wobble = noise(50 + off + ca * 8f, 50 + sa * 8f, i * 0.3f) - 0.5f
-            prev[j] + w * ecc * lobes + roughness * wobble
+            val stalled = if (stall <= 0f) 0f else stall * constrain((noise(7100 + off + ca * 1.5f, 7100 + sa * 1.5f, i * 0.5f) - 0.53f) / 0.1f, 0f, 1f)
+            prev[j] + (w * ecc * lobes + roughness * wobble) * (1 - stalled)
         }, k)
         return FloatArray(samples) { j -> max(grown[j], old[j] + minGap) }
     }
@@ -428,7 +431,7 @@ class TreeCuts : ProcessingAppK() {
             rays.mapNotNull { ray ->
                 val st = rayStrength(ray, k)
                 if (st <= 0f) null else (0.6f + 1.2f * st) / meanR to ray
-            }.map { (hw, ray) -> ray.angle - hw to ray.angle + hw } + if (k == 0) listOf() else extraCuts(k)
+            }.map { (hw, ray) -> ray.angle - hw to ray.angle + hw } + if (k == 0) listOf() else extraCuts(k) + pinchCuts(rings[k - 1], rings[k], k)
         }
         return (1..last).map { k ->
             val lw = latewood[firstYear + k]
@@ -452,6 +455,27 @@ class TreeCuts : ProcessingAppK() {
         val band = 0.25f + 0.2f * latewood  // share of the year that's latewood
         val n = constrain(round(band * width / 1.8f), 0, 5)
         return (1..n).map { m -> 1 - band * pow(m / n.toFloat(), 1.3f) }
+    }
+
+    /**
+     * Where ring [k] runs within a px of the ring inside it ([inner]), as angular intervals to leave
+     * out: the ring pinches out there and seems to merge into its neighbour (a wedging ring), and
+     * the two lines are never drawn on top of each other. Not for the first ring, whose inner
+     * neighbour isn't drawn.
+     */
+    private fun pinchCuts(inner: FloatArray, ring: FloatArray, k: Int): List<Pair<Float, Float>> {
+        if (k < 2) return listOf()
+        val out = mutableListOf<Pair<Float, Float>>()
+        var start = -1
+        for (j in 0..samples) {
+            val pinched = j < samples && ring[j] - inner[j] < 1f
+            if (pinched && start < 0) start = j
+            if (!pinched && start >= 0) {
+                out.add(TWO_PI * (start - 0.5f) / samples to TWO_PI * (j - 0.5f) / samples)
+                start = -1
+            }
+        }
+        return out
     }
 
     /** A ring as open polylines, with the angular intervals in [cuts] left out. */
