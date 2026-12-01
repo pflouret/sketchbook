@@ -49,7 +49,7 @@ The user commits themselves; don't commit unless asked.
   that miss every stem are interpolated, leaving a straight-edged gap that shows as a white sliver in some
   3-pith seeds). It is ring 0 (not drawn) of the shared rings for the remaining years.
 - `overlapCuts`: a stem's ring is cut where it runs into another stem's same-year ring.
-- `Tree(rings: List<RingLines(latewood, lines, early, ticks)>, innerBark, outerBark, cracks, checks)`; the bark strokes (radial hatching in the bark) were removed.
+- `Tree(rings: List<RingLines(latewood, lines, early, ticks)>, innerBark, outerBark, cracks, checks, knots)`; the bark strokes (radial hatching in the bark) were removed.
 - The pith-count `random()` call changed the random sequence: seeds from before it give different trees.
 
 ## Drying cracks (`growCracks`, last in the random sequence)
@@ -70,6 +70,19 @@ The user commits themselves; don't commit unless asked.
   in the "5 cracks" layer.
 - Big cracks have torn edges: `edgeHalfWidth(c, r, sign)` gives each side its own jitter (±35% plus a
   ±0.6 px splinter noise); used by both `inCrack` and `crackOutline` (now stepped every 0.75 px).
+
+## Knots
+- `growKnots` (own `SplittableRandom(seed + 17)`, so the main random sequence is untouched; `java.util.Random`
+  gave near-identical first values for nearby seeds): 60% of trees get a whorl of 2–5 (25% each missing) at
+  `rc0 = max(trunkR·(0.15..0.4), envelope max + trunkR·(0.1..0.2))` ±7%, ovals `a = trunkR·(0.018..0.04)` along the
+  radius, `b = a·(0.55..0.85)` across. Dropped if inside the stems' envelope or past 0.85 of the last ring in its
+  direction, or if its bend overlaps another knot's.
+- `bendRoundKnots` runs on every ring/earlywood line before crack clipping: subdivides near knots to 0.75 px,
+  then remaps the radius within `2.5a` (tapering over `b + 1.5a` across) into the band between the knot edge and
+  the reach, monotonic on each side so rings don't cross; the ring through the knot splits round both sides and
+  `clipOut` removes what's inside. Ticks with an end inside a knot are dropped (`dropTicksInKnots`).
+- `knotLines`: outline + 2–3 inner rings (shifted a bit towards the pith), `Tree.knots`, drawn at 0.8, exported
+  as layer "6 knots". `clipToCracks` is now `clipOut(p, inside)` with a crack predicate.
 
 ## Ring ticks
 - `ticks(paths, spacing, length, cracks, center, trunkR)`: short segments from each (clipped) ring line inwards
@@ -118,7 +131,7 @@ script printing `sourceSets.main.runtimeClasspath.asPath`.
 2. Latewood gradient: done (`latewoodFractions`).
 3. Ticks as sectoral stain streaks: done (`stain`), noise-based rather than tied to the ray positions.
 4. Small checks: done (pith stars, bark checks, torn edges). Surface hairlines all over were left out.
-Later maybe: knots in a whorl, heartwood boundary, rings pinching out, broken bark edge.
+5. Knots: done. Next: 6 heartwood boundary, 7 rings pinching out, 8 broken bark edge.
 
 ## Possible next steps
 - Tune ray threshold/range (0.45/0.2), bulge amp/reach/gap, drought threshold, climate range.

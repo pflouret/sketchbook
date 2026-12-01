@@ -56,12 +56,19 @@ class TreeCuts : ProcessingAppK() {
         val outerBark: List<FloatArray>,
         val cracks: List<FloatArray>,
         val checks: List<FloatArray>,  // hairline checks: single open polylines
+        val knots: List<FloatArray>,  // each knot's outline and its own rings, closed polylines
     )
 
     /**
      * A drying crack: a wedge from radius [r0] around [center] out through the bark at [r1], opening
      * to [width] px either side of a wandering centre line at [angle]. [id] keys its noise.
      */
+    /**
+     * A knot, a branch cut across: an oval [a] px along the radius and [b] px across, centred [rc] px
+     * from the trunk centre at [angle]. The rings bend round it. [id] keys its noise.
+     */
+    private class Knot(val center: PVector, val angle: Float, val rc: Float, val a: Float, val b: Float, val id: Float)
+
     private class Crack(val center: PVector, val angle: Float, val r0: Float, val r1: Float, val width: Float, val wander: Float, val id: Float)
 
     /** One year's ring, ready to stroke: open x, y polylines for the ring and the faint lines shading its latewood. */
@@ -77,7 +84,7 @@ class TreeCuts : ProcessingAppK() {
     /** A medullary ray, active from year [start] to [end]. [id] keys its per-year noise. */
     private class Ray(val angle: Float, val start: Int, val end: Int, val id: Float)
 
-    @Volatile private var tree = Tree(listOf(), listOf(), listOf(), listOf(), listOf())
+    @Volatile private var tree = Tree(listOf(), listOf(), listOf(), listOf(), listOf(), listOf())
 
     override fun settings() {
         size(SIZE.width, SIZE.height, P2D)
@@ -114,6 +121,9 @@ class TreeCuts : ProcessingAppK() {
         tree.cracks.forEach(::drawPath)
         strokeWeight(0.6f)
         tree.checks.forEach(::drawPath)
+        stroke(20f, 180f)
+        strokeWeight(0.8f)
+        tree.knots.forEach(::drawPath)
     }
 
     private fun drawBark(tree: Tree) {
@@ -202,10 +212,13 @@ class TreeCuts : ProcessingAppK() {
         lines += cutRings(center, rings, inner, rays, stemYears, latewood)
         val trunkR = rings.last().average().toFloat()
         val cracks = growCracks(center, trunkR, outer, maxR)
-        fun clip(paths: List<FloatArray>) = paths.flatMap { clipToCracks(it, cracks) }
+        // own random stream, so knots don't shift the rest of the tree's random sequence
+        val knots = growKnots(center, trunkR, first, rings.last(), java.util.SplittableRandom(seed + 17))
+        fun clip(paths: List<FloatArray>) = paths.flatMap { bendRoundKnots(it, knots) }.flatMap { clipToCracks(it, cracks) }
         val ringLines = lines.map {
             val ringLines = clip(it.lines)
-            RingLines(it.latewood, ringLines, clip(it.early), ticks(ringLines, params.tickSpacing, params.tickLength, cracks, center, trunkR))
+            val ticks = ticks(ringLines, params.tickSpacing, params.tickLength, cracks, center, trunkR)
+            RingLines(it.latewood, ringLines, clip(it.early), dropTicksInKnots(ticks, knots))
         }
         val checks = clip(growChecks(center, pithCenters, trunkR, outer, maxR))  // last: keeps the rest of the random sequence
         return Tree(
@@ -214,6 +227,7 @@ class TreeCuts : ProcessingAppK() {
             clip(ringPolylines(center, outer, listOf())),
             cracks.map { crackOutline(it, outer) },
             checks,
+            knots.flatMap { knotLines(it) }.flatMap { clipToCracks(it, cracks) },
         )
     }
 
@@ -476,7 +490,7 @@ class TreeCuts : ProcessingAppK() {
     /**
      * Writes the tree as an SVG with one Inkscape layer (a top-level group, which vpype also reads as
      * a layer) per part, to plot each with its own pen: earlywood lines, latewood (the ring lines),
-     * ticks, bark and cracks. Coordinates are canvas px, like the `R` export.
+     * ticks, bark, cracks and knots. Coordinates are canvas px, like the `R` export.
      */
     private fun exportLayeredSvg(tree: Tree) {
         val sb = StringBuilder()
@@ -523,6 +537,7 @@ class TreeCuts : ProcessingAppK() {
             polylines(tree.outerBark)
         }
         layer("cracks", 1f) { polylines(tree.cracks); polylines(tree.checks) }
+        layer("knots", 0.8f) { polylines(tree.knots) }
         sb.append("</svg>\n")
         val file = makeSketchFilename("%s_####_layers.svg")
         java.io.File(file).writeText(sb.toString())
@@ -669,6 +684,119 @@ class TreeCuts : ProcessingAppK() {
         return out
     }
 
+    /**
+     * Knots in some trees (60%, fewer that survive): a whorl of 2–5 branches (some missing) at about the same distance
+     * out, beyond the stems' envelope ([inner]) and inside the last ring ([outer]), spread round the trunk and kept from
+     * overlapping each other's bend.
+     */
+    private fun growKnots(center: PVector, trunkR: Float, inner: FloatArray, outer: FloatArray, rnd: java.util.SplittableRandom): List<Knot> {
+        fun f() = rnd.nextDouble().toFloat()
+        fun r(lo: Float, hi: Float) = lo + (hi - lo) * f()
+        if (f() > 0.6f) return listOf()
+        val n = 2 + rnd.nextInt(4)
+        val rc0 = max(trunkR * r(0.15f, 0.4f), inner.max() + trunkR * r(0.1f, 0.2f))  // with several stems, just past them
+        val a0 = r(0f, TWO_PI)
+        val knots = mutableListOf<Knot>()
+        for (k in 0 until n) {
+            if (f() < 0.25f) continue  // a branch that never was
+            val a = trunkR * r(0.018f, 0.04f)
+            val b = a * r(0.55f, 0.85f)
+            val rc = rc0 * r(0.93f, 1.07f)
+            val angle = a0 + TWO_PI * k / n + r(-0.25f, 0.25f)
+            val reach = b + 1.5f * a  // tangential extent of the bend
+            // clear of the stems' envelope and well inside the last ring, in its own direction
+            if (rc - 2.6f * a < ringAt(inner, angle.mod(TWO_PI)) || rc + 2.6f * a > 0.85f * ringAt(outer, angle.mod(TWO_PI))) continue
+            if (knots.any { abs((it.angle - angle + PI).mod(TWO_PI) - PI) * min(rc, it.rc) < reach + it.b + 1.5f * it.a + 4f }) continue
+            knots.add(Knot(center, angle, rc, a, b, 11000f + 17f * k))
+        }
+        return knots
+    }
+
+    /** Half the knot's radial extent at [t] px across it, for an oval [a] by [b]. */
+    private fun knotHalf(t: Float, a: Float, b: Float) = if (abs(t) >= b) 0f else a * sqrt(1 - sq(t / b))
+
+    /** Radial offset from the knot centre and px across it, of the point x, y. */
+    private fun knotCoords(k: Knot, x: Float, y: Float): Pair<Float, Float> {
+        val r = dist(x, y, k.center.x, k.center.y)
+        val da = (atan2(y - k.center.y, x - k.center.x) - k.angle + PI).mod(TWO_PI) - PI
+        return r - k.rc to k.rc * da
+    }
+
+    private fun inKnot(k: Knot, x: Float, y: Float): Boolean {
+        val (d, t) = knotCoords(k, x, y)
+        return abs(d) < knotHalf(t, k.a, k.b)
+    }
+
+    /**
+     * Polyline [p] bent round the knots and with the parts over a knot left out. Near a knot every
+     * point is pushed away from it along the radius: radii within the knot's reach (1.5 a beyond its
+     * edge) are squeezed into the band between the edge and the reach, rings inside going under and
+     * rings outside going over. Monotonic on each side, so rings still never cross; the one ring that
+     * runs into a knot splits round both sides and the jump between is cut out with the knot.
+     */
+    private fun bendRoundKnots(p: FloatArray, knots: List<Knot>): List<FloatArray> {
+        if (knots.isEmpty() || p.size < 4) return listOf(p)
+        fun near(x: Float, y: Float) = knots.any { dist(x, y, it.center.x + it.rc * cos(it.angle), it.center.y + it.rc * sin(it.angle)) < 2.5f * it.a + it.b + 2f }
+        // subdivide near knots, where the bend is sharp
+        val pts = mutableListOf(p[0], p[1])
+        for (k in 2 until p.size step 2) {
+            val x0 = p[k - 2]; val y0 = p[k - 1]; val x1 = p[k]; val y1 = p[k + 1]
+            if (near(x0, y0) || near(x1, y1)) {
+                val n = max(1, ceil(dist(x0, y0, x1, y1) / 0.75f))
+                for (m in 1..n) { pts.add(lerp(x0, x1, m / n.toFloat())); pts.add(lerp(y0, y1, m / n.toFloat())) }
+            } else { pts.add(x1); pts.add(y1) }
+        }
+        val bent = pts.toFloatArray()
+        for (i in bent.indices step 2) {
+            for (k in knots) {
+                val (d, t) = knotCoords(k, bent[i], bent[i + 1])
+                val reach = knotHalf(t, 2.5f * k.a, k.b + 1.5f * k.a)
+                if (abs(d) >= reach) continue
+                val h = 1.03f * knotHalf(t, k.a, k.b)
+                val nd = (if (d < 0) -1f else 1f) * (h + abs(d) * (reach - h) / reach)
+                val r = k.rc + nd
+                val a = atan2(bent[i + 1] - k.center.y, bent[i] - k.center.x)
+                bent[i] = k.center.x + r * cos(a)
+                bent[i + 1] = k.center.y + r * sin(a)
+            }
+        }
+        return clipOut(bent) { x, y -> knots.any { inKnot(it, x, y) } }
+    }
+
+    private fun dropTicksInKnots(t: FloatArray, knots: List<Knot>): FloatArray {
+        if (knots.isEmpty()) return t
+        val out = mutableListOf<Float>()
+        for (i in t.indices step 4) {
+            if (knots.any { inKnot(it, t[i + 2], t[i + 3]) || inKnot(it, t[i], t[i + 1]) }) continue
+            for (j in 0 until 4) out.add(t[i + j])
+        }
+        return out.toFloatArray()
+    }
+
+    /**
+     * The knot's outline and 2–3 rings of its own, closed polylines in the same radial/across
+     * coordinates the bend uses. The inner rings sit a little towards the trunk's pith, where the
+     * branch's own pith is.
+     */
+    private fun knotLines(k: Knot): List<FloatArray> {
+        val rings = 3 + (noise(k.id) * 2).toInt()
+        return (0 until rings).map { m ->
+            val s = 1f - m / rings.toFloat()
+            val rc = k.rc - (1 - s) * 0.3f * k.a
+            val n = max(24, (TWO_PI * k.a * s / 1.5f).toInt())
+            val pts = FloatArray(2 * (n + 1))
+            for (j in 0..n) {
+                val phi = TWO_PI * j / n
+                val wob = 1 + 0.12f * (noise(k.id + m * 3 + cos(phi), k.id + sin(phi)) - 0.5f)
+                val r = rc + s * k.a * wob * cos(phi) * (if (m == 0) 1.03f else 1f)
+                val a = k.angle + s * k.b * wob * sin(phi) / k.rc
+                pts[2 * j] = k.center.x + r * cos(a)
+                pts[2 * j + 1] = k.center.y + r * sin(a)
+            }
+            pts
+        }
+    }
+
     /** Sideways offset (px) of the crack's centre line at radius [r]: a slow wander plus a fine zigzag. */
     private fun crackSide(c: Crack, r: Float) =
         c.wander * (noise(c.id, r * 0.02f) - 0.5f) + 0.25f * c.wander * (noise(c.id + 9, r * 0.3f) - 0.5f)
@@ -704,9 +832,12 @@ class TreeCuts : ProcessingAppK() {
      * Polyline [p] with the parts inside any crack removed. Crossings are found by bisection, so the
      * pieces end right on the crack's edge lines. A closed polyline cut once stays one piece.
      */
-    private fun clipToCracks(p: FloatArray, cracks: List<Crack>): List<FloatArray> {
-        if (cracks.isEmpty() || p.size < 4) return listOf(p)
-        fun inside(x: Float, y: Float) = cracks.any { inCrack(it, x, y) }
+    private fun clipToCracks(p: FloatArray, cracks: List<Crack>): List<FloatArray> =
+        if (cracks.isEmpty() || p.size < 4) listOf(p) else clipOut(p) { x, y -> cracks.any { inCrack(it, x, y) } }
+
+    /** Polyline [p] with the parts where [inside] holds removed, the cut ends found by bisection. */
+    private fun clipOut(p: FloatArray, inside: (Float, Float) -> Boolean): List<FloatArray> {
+        if (p.size < 4) return listOf(p)
         val out = mutableListOf<MutableList<Float>>()
         var cur = mutableListOf<Float>()
         var px = p[0]
