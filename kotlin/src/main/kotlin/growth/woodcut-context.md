@@ -24,6 +24,11 @@ Additive growth per angular sample: `width_i · max(0.12, g)`, g = eccentric lea
   unsmoothed, the finer octaves drift slowly and pile up into a jagged star round the pith.
 - Wobble: fresh each year, capped at ~3% of the radius (`min(1, 0.2·prev/width)`).
 - Folds: inward V kinks along radial seams starting at 15–70% of the years (outward ones grew into spikes).
+  `growRings(tree, foldFlow)`: foldFlow comes from the shapes mode (0 in the line modes, which keep the sharp
+  V's of the close-ups). It blends the V into a raised cosine up to 3× as wide and smooths every new ring
+  (`circularBlur` twice, k = foldFlow·n·0.006, ~2°), clamped to stay 0.12·width outside the previous ring; a
+  rounded dip alone still deepens into a crease, since its depth grows each year at a fixed angular width.
+  The smoothing also calms the yearly wobble and the outline. Default 0.8.
 - Widths: age taper × climate noise × narrow first rings. Slice scaled to `zoom`, bounding box centred.
 - Cuts (`growCuts`, binned by angle): bark checks (WEDGE), CHANNEL, pith STAR, oak LENS flecks (radial mode only).
 

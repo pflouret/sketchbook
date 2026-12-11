@@ -61,6 +61,7 @@ class WoodCut : ProcessingAppK() {
     private var minBand: Float by LazyGuiControlDelegate("slider", "shapes", 1.2f, 0f, 6f)  // px, bands thinner than this break off
     private var breaks: Float by LazyGuiControlDelegate("slider", "shapes", 0.25f, 0f, 1f)  // white ray breaks through the bands
     private var outlineWeight: Float by LazyGuiControlDelegate("slider", "shapes", 0f, 0f, 3f)  // stroke round the filled shapes, 0 = none
+    private var foldFlow: Float by LazyGuiControlDelegate("slider", "shapes", 0.8f, 0f, 1f)  // 0 = sharp V folds, 1 = wide rounded ones
 
     private data class TreeParams(
         val years: Int, val zoom: Float, val taper: Float, val eccentricity: Float, val lobes: Float, val folds: Float,
@@ -75,7 +76,9 @@ class WoodCut : ProcessingAppK() {
         val tickWeight: Float, val earlywood: Float, val fray: Float, val raySpacing: Float, val flecks: Float, val speckle: Float,
     )
 
-    private data class Shapes(val whiteShare: Float, val edgeWobble: Float, val minBand: Float, val breaks: Float, val outlineWeight: Float)
+    private data class Shapes(
+        val whiteShare: Float, val edgeWobble: Float, val minBand: Float, val breaks: Float, val outlineWeight: Float, val foldFlow: Float,
+    )
 
     /** Everything that needs a regrow: the tree and the current mode's own parameters. */
     private data class Params(val tree: TreeParams, val style: Any)
@@ -85,7 +88,7 @@ class WoodCut : ProcessingAppK() {
         val styles = listOf(
             Concentric(lineWeight, lineSpacing, groove, heavyInk, rayLines, flecking),
             Radial(tickWeight, earlywood, fray, raySpacing, flecks, speckle),
-            Shapes(whiteShare, edgeWobble, minBand, breaks, outlineWeight),
+            Shapes(whiteShare, edgeWobble, minBand, breaks, outlineWeight, foldFlow),
         )
         return Params(
             TreeParams(years, zoom, taper, eccentricity, lobes, folds, cracks, barkThickness, angularSamples, noiseOctaves, noiseFalloff),
@@ -197,7 +200,8 @@ class WoodCut : ProcessingAppK() {
         val tp = p.tree
         val maxR = min(width, height) * tp.zoom / 2
         val barkPx = maxR * tp.barkThickness
-        val rings = growRings(tp)
+        // the folds are sharp V's in the line modes, as in the close-ups, and can flow in the shapes mode
+        val rings = growRings(tp, (p.style as? Shapes)?.foldFlow ?: 0f)
         // fit the wood (plus bark) to the zoom and centre its bounding box
         val last = rings.last()
         val xs = FloatArray(n) { last[it] * cos(angle(it)) }
@@ -517,9 +521,12 @@ class WoodCut : ProcessingAppK() {
      * The rings, unscaled: ring 0 is the pith, ring k the outer edge of year k. Each year adds its
      * width times a growth factor per direction (eccentric lean, lobes, a little wobble, folds) that
      * is never below 0.12, so rings never touch and every shape builds up year on year: a fold that
-     * slows growth along a line becomes a V-shaped kink in every ring after it.
+     * slows growth along a line becomes a kink in every ring after it. With [foldFlow] 0 a fold
+     * slows growth in a V, which piles up into a sharp crease; towards 1 it's a raised cosine up to
+     * three times as wide, with no corners, and every new ring is smoothed over up to ~2° of arc,
+     * so the rings dip in a smooth trough instead.
      */
-    private fun growRings(p: TreeParams): List<FloatArray> {
+    private fun growRings(p: TreeParams, foldFlow: Float): List<FloatArray> {
         val lean0 = random(TWO_PI)
         val lobeOff = random(1000f)
         class Fold(val angle: Float, val from: Int, val depth: Float, val halfWidth: Float)
@@ -542,7 +549,7 @@ class WoodCut : ProcessingAppK() {
             val lobe = circularBlur(circularBlur(FloatArray(n) { j ->
                 2 * noise(lobeOff + cos(angle(j)) * 2.2f, lobeOff + sin(angle(j)) * 2.2f, i * 0.01f) - 1
             }, n / 40), n / 40)
-            rings.add(FloatArray(n) { j ->
+            val ring = FloatArray(n) { j ->
                 val t = angle(j)
                 val c = cos(t)
                 val s = sin(t)
@@ -554,10 +561,21 @@ class WoodCut : ProcessingAppK() {
                 for (f in foldList) {
                     if (i < f.from) continue
                     val d = abs((t - f.angle + PI).mod(TWO_PI) - PI)
-                    g *= 1 - f.depth * max(0f, 1 - d / f.halfWidth)
+                    val v = max(0f, 1 - d / f.halfWidth)
+                    val u = d / (f.halfWidth * (1 + 2 * foldFlow))
+                    val round = if (u < 1) 0.5f * (1 + cos(PI * u)) else 0f
+                    g *= 1 - f.depth * lerp(v, round, foldFlow)
                 }
                 prev[j] + widths[i] * max(0.12f, g)
-            })
+            }
+            // flowing folds: smooth every new ring a little, so creases round off as they build up
+            // instead of sharpening, never letting it touch the ring before
+            val k = (foldFlow * n * 0.006f).toInt()
+            if (k > 0) {
+                val smooth = circularBlur(circularBlur(ring, k), k)
+                for (j in 0 until n) ring[j] = max(smooth[j], prev[j] + widths[i] * 0.12f)
+            }
+            rings.add(ring)
         }
         return rings
     }
@@ -732,5 +750,5 @@ class WoodCut : ProcessingAppK() {
 }
 
 fun main() {
-    PApplet.runSketch(arrayOf("growth.Woodcuts"), null)
+    PApplet.runSketch(arrayOf("growth.WoodCut"), null)
 }
