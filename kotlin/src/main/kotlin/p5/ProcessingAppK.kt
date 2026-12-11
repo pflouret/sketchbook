@@ -65,6 +65,7 @@ open class ProcessingAppK : ProcessingApp() {
     lateinit var gui: LazyGui
 
     companion object {
+        const val WHEEL_GESTURE_GAP_MS = 75L
     }
 
     open fun reset() {}
@@ -213,10 +214,35 @@ open class ProcessingAppK : ProcessingApp() {
     }
 
     override fun handleMouseEvent(event: MouseEvent?) {
+        if (event != null && event.action == MouseEvent.WHEEL && ::gui.isInitialized && !gui.isMouseOutsideGui &&
+            !firstWheelOfGesture(event)) {
+            return
+        }
         super.handleMouseEvent(event)
         if (::gui.isInitialized /*&& !gui.isMouseOutsideGui*/) {
             redraw()
         }
+    }
+
+    // over the gui the mouse wheel changes a slider's precision, a step per wheel event; a trackpad
+    // swipe (and its inertia) sends dozens of them, so only one step per gesture gets through
+    private var lastWheelMillis = 0L
+    private var wheelGestureDir = 0
+
+    /**
+     * Whether [event] is the first wheel event of a new gesture: after a pause of more than
+     * [WHEEL_GESTURE_GAP_MS] since the last wheel event, or scrolling the other way. Events with no
+     * movement neither count nor start a gesture.
+     */
+    private fun firstWheelOfGesture(event: MouseEvent): Boolean {
+        val now = System.currentTimeMillis()
+        val dir = event.count.coerceIn(-1, 1)
+        val paused = now - lastWheelMillis > WHEEL_GESTURE_GAP_MS
+        lastWheelMillis = now
+        if (paused) wheelGestureDir = 0
+        if (dir == 0 || dir == wheelGestureDir) return false
+        wheelGestureDir = dir
+        return true
     }
 
     fun initMidi(controller: MidiController): MidiBus =
