@@ -29,6 +29,15 @@ Additive growth per angular sample: `width_i · max(0.12, g)`, g = eccentric lea
   (`circularBlur` twice, k = foldFlow·n·0.006, ~2°), clamped to stay 0.12·width outside the previous ring; a
   rounded dip alone still deepens into a crease, since its depth grows each year at a fixed angular width.
   The smoothing also calms the yearly wobble and the outline. Default 0.8.
+- Several piths (`piths` 1–3, `pithMerge` = share of the years before the merge; `growTree`): each pith grows its
+  own `Stem` (rings as radii round its own centre, vigor 0.65–1, piths placed so the stems just touch at the
+  merge) against a weighted Voronoi wall, minus a 0.4 seam: growth near the wall is soft-capped
+  (`room·(1−e^(−inc/room))`), so rings crowd up flat without touching. The trunk's rings then start from the
+  stems' `outline` (max radius per angle round the trunk centre) and grow with `fill`: pulled towards a wide blur
+  (fills the notches) and smoothed (rounds the steps where the outline jumps stem to stem, which otherwise ran
+  out as a crease), both decaying over ~20% of the remaining years. Bands carry their centre and a noise
+  `salt`; rays turn by salt per stem; cuts are binned per origin (trunk centre + each pith with a star) and
+  `hit` converts to that origin's polar coords. One pith keeps the old random order, so old seeds still match.
 - Widths: age taper × climate noise × narrow first rings. Slice scaled to `zoom`, bounding box centred.
 - Cuts (`growCuts`, binned by angle): bark checks (WEDGE), CHANNEL, pith STAR, oak LENS flecks (radial mode only).
 
@@ -52,4 +61,5 @@ name), reflectively builds the param classes, sets `seed`/`n`, calls `grow`; `rs
 Mode 1 reads grey at overview size (antialiased 1 px lines) but matches the hemlock close-ups zoomed in.
 
 ## Ideas not done
-- Mode 3 hatch fill for the plotter; mode 1 heavier blotches; knots, split slices, several piths, rot holes.
+- Mode 3 hatch fill for the plotter; mode 1 heavier blotches; knots, split slices, rot holes; included bark
+  (dark line) along the seams between piths.

@@ -34,6 +34,8 @@ class WoodCut : ProcessingAppK() {
     private var lobes: Float by LazyGuiControlDelegate("slider", "tree", 0.15f, 0f, 1f)
     private var folds: Float by LazyGuiControlDelegate("slider", "tree", 0.3f, 0f, 1f)  // V-shaped kinks along radial seams
     private var cracks: Float by LazyGuiControlDelegate("slider", "tree", 0.5f, 0f, 1f)
+    private var piths: Int by LazyGuiControlDelegate("sliderInt", "tree", 1, 1, 3)  // stems grown together into one trunk
+    private var pithMerge: Float by LazyGuiControlDelegate("slider", "tree", 0.35f, 0.1f, 0.8f)  // share of the years before the stems merge
     private var barkThickness: Float by LazyGuiControlDelegate("slider", "tree", 0.03f, 0f, 0.12f)  // fraction of the radius
     private var angularSamples: Int by LazyGuiControlDelegate("sliderInt", "tree", 1024, 128, 4096)  // ring resolution
     private var noiseOctaves: Int by LazyGuiControlDelegate("sliderInt", "tree", 4, 1, 8)
@@ -66,6 +68,7 @@ class WoodCut : ProcessingAppK() {
     private data class TreeParams(
         val years: Int, val zoom: Float, val taper: Float, val eccentricity: Float, val lobes: Float, val folds: Float,
         val cracks: Float, val barkThickness: Float, val samples: Int, val noiseOctaves: Int, val noiseFalloff: Float,
+        val piths: Int, val pithMerge: Float,
     )
 
     private data class Concentric(
@@ -91,7 +94,10 @@ class WoodCut : ProcessingAppK() {
             Shapes(whiteShare, edgeWobble, minBand, breaks, outlineWeight, foldFlow),
         )
         return Params(
-            TreeParams(years, zoom, taper, eccentricity, lobes, folds, cracks, barkThickness, angularSamples, noiseOctaves, noiseFalloff),
+            TreeParams(
+                years, zoom, taper, eccentricity, lobes, folds, cracks, barkThickness, angularSamples, noiseOctaves, noiseFalloff,
+                piths, pithMerge,
+            ),
             styles[(mode - 1).coerceIn(styles.indices)],
         )
     }
@@ -112,20 +118,37 @@ class WoodCut : ProcessingAppK() {
 
     /**
      * A white cut through the print, centred on [angle] from radius [r0] to [r1], [width] px across
-     * at its widest. WEDGE: a drying check, widest at the bark. STAR: a check from the pith, widest
-     * there. LENS: a ray fleck, widest in the middle. CHANNEL: a wide crack, about even.
+     * at its widest, round origin [origin] of a [Cuts]. WEDGE: a drying check, widest at the bark.
+     * STAR: a check from the pith, widest there. LENS: a ray fleck, widest in the middle. CHANNEL: a
+     * wide crack, about even.
      */
-    private class Cut(val angle: Float, val r0: Float, val r1: Float, val width: Float, val wander: Float, val shape: Shape, val id: Float)
+    private class Cut(
+        val angle: Float, val r0: Float, val r1: Float, val width: Float, val wander: Float, val shape: Shape, val id: Float, val origin: Int,
+    )
+
+    /** The cuts, binned by angle round each of their [origins] (the trunk's centre, and each pith with a star of its own). */
+    private class Cuts(val origins: List<PVector>, val bins: List<Array<MutableList<Cut>>>)
 
     /** A ray hairline from year [start] to [end]. */
     private class Ray(val angle: Float, val start: Int, val end: Int, val id: Float)
 
-    /** One dark band to fill: between [inner] and [outer] (radii per angular sample), year [k]. */
-    private class Band(val inner: FloatArray, val outer: FloatArray, val k: Int, val bark: Boolean = false)
+    /**
+     * One dark band to fill: between [inner] and [outer] (radii per angular sample round [cx], [cy]),
+     * year [k]. [salt] offsets the noise, so stems growing side by side don't repeat each other.
+     */
+    private class Band(
+        val inner: FloatArray, val outer: FloatArray, val k: Int, val cx: Float, val cy: Float, val salt: Float = 0f, val bark: Boolean = false,
+    )
 
-    // the slice being grown: n angular samples round the pith at center
+    /**
+     * Rings [k0] onwards of one stem, as radii round its pith at [cx], [cy]. A single-pith tree is one
+     * stem; with several piths, each grows alone up to the merge, then a last stem round the trunk's
+     * centre holds the rings that enclose them all, starting from their outline.
+     */
+    private class Stem(var cx: Float, var cy: Float, val rings: List<FloatArray>, val k0: Int, val salt: Float)
+
+    // the slice being grown: n angular samples round each ring's centre
     private var n = 1024
-    private var center = PVector()
 
     override fun settings() {
         size(SIZE.width, SIZE.height, P2D)
@@ -201,22 +224,27 @@ class WoodCut : ProcessingAppK() {
         val maxR = min(width, height) * tp.zoom / 2
         val barkPx = maxR * tp.barkThickness
         // the folds are sharp V's in the line modes, as in the close-ups, and can flow in the shapes mode
-        val rings = growRings(tp, (p.style as? Shapes)?.foldFlow ?: 0f)
+        val stems = growTree(tp, (p.style as? Shapes)?.foldFlow ?: 0f)
+        val trunk = stems.last()
         // fit the wood (plus bark) to the zoom and centre its bounding box
-        val last = rings.last()
+        val last = trunk.rings.last()
         val xs = FloatArray(n) { last[it] * cos(angle(it)) }
         val ys = FloatArray(n) { last[it] * sin(angle(it)) }
         val scale = 2 * (maxR - barkPx) / max(xs.max() - xs.min(), ys.max() - ys.min(), 1e-6f)
-        rings.forEach { r -> for (j in r.indices) r[j] *= scale }
-        center = PVector(w2 - scale * (xs.max() + xs.min()) / 2, h2 - scale * (ys.max() + ys.min()) / 2)
-        val trunkR = rings.last().average().toFloat()
+        val ox = w2 - scale * (xs.max() + xs.min()) / 2
+        val oy = h2 - scale * (ys.max() + ys.min()) / 2
+        for (s in stems) {
+            s.rings.forEach { r -> for (j in r.indices) r[j] *= scale }
+            s.cx = ox + scale * s.cx
+            s.cy = oy + scale * s.cy
+        }
+        val trunkR = last.average().toFloat()
         val earlyOff = random(1000f)
 
         // the bark: from a thin white line outside the last ring to a blobby, bitten outer edge
-        val wood0 = rings.last()
         val gapOff = random(1000f)
         val barkInner = FloatArray(n) { j ->
-            wood0[j] + 1.2f + 1.5f * noise(gapOff + cos(angle(j)) * 12f, gapOff + sin(angle(j)) * 12f)
+            last[j] + 1.2f + 1.5f * noise(gapOff + cos(angle(j)) * 12f, gapOff + sin(angle(j)) * 12f)
         }
         val barkOuter = FloatArray(n) { j ->
             val c = cos(angle(j))
@@ -224,17 +252,20 @@ class WoodCut : ProcessingAppK() {
             val blobs = 0.45f + 0.9f * noise(600 + c * 5f, 600 + s * 5f)
             val rough = 0.35f * (noise(700 + c * 30f, 700 + s * 30f) - 0.5f)
             val bite = 0.8f * constrain((noise(800 + c * 8f, 800 + s * 8f) - 0.63f) / 0.08f, 0f, 1f)
-            wood0[j] + barkPx * max(0.15f, blobs + rough - bite)
+            last[j] + barkPx * max(0.15f, blobs + rough - bite)
         }
 
-        val cuts = growCuts(tp.cracks, (p.style as? Radial)?.flecks ?: 0f, rings, trunkR, barkPx)
-        val bins = binCuts(cuts)
-        val bands = (1 until rings.size).map { Band(rings[it - 1], rings[it], it) }
-        val bark = if (barkPx > 1f) Band(barkInner, barkOuter, rings.size, bark = true) else null
+        val cuts = growCuts(tp.cracks, (p.style as? Radial)?.flecks ?: 0f, stems, trunkR, barkPx)
+        val bands = stems.flatMap { s -> (1 until s.rings.size).map { Band(s.rings[it - 1], s.rings[it], s.k0 + it, s.cx, s.cy, s.salt) } }
+        val bark = if (barkPx > 1f) Band(barkInner, barkOuter, tp.years + 1, trunk.cx, trunk.cy, bark = true) else null
+        // each year's mean radius (the widest stem's, before the merge), for spacing the rays
+        val radii = FloatArray(tp.years + 1) { k ->
+            stems.filter { k - it.k0 in it.rings.indices }.maxOf { it.rings[k - it.k0].average().toFloat() }
+        }
         return when (val s = p.style) {
-            is Concentric -> concentric(s, rings, bands, bark, bins, earlyOff)
-            is Radial -> radial(s, rings, bands, bark, bins, earlyOff)
-            is Shapes -> shapes(s, rings, bands, bark, bins, earlyOff)
+            is Concentric -> concentric(s, radii, bands, bark, cuts, earlyOff)
+            is Radial -> radial(s, radii, bands, bark, cuts, earlyOff)
+            is Shapes -> shapes(s, radii, bands, bark, cuts, earlyOff)
             else -> error("unknown mode")
         }
     }
@@ -246,7 +277,7 @@ class WoodCut : ProcessingAppK() {
         val rIn = ringAt(b.inner, t)
         if (b.bark) return rIn
         val rOut = ringAt(b.outer, t)
-        val e = constrain(share * (0.7f + 0.6f * noise(earlyOff + cos(t) * 3f, earlyOff + sin(t) * 3f, b.k * 0.5f)), 0.02f, 0.92f)
+        val e = constrain(share * (0.7f + 0.6f * noise(earlyOff + b.salt + cos(t) * 3f, earlyOff + sin(t) * 3f, b.k * 0.5f)), 0.02f, 0.92f)
         return max(rIn + e * (rOut - rIn), if (b.k == 1) 2f else 0f)
     }
 
@@ -275,15 +306,20 @@ class WoodCut : ProcessingAppK() {
         return out
     }
 
-    /** Samples of [ts] that a ray hairline [halfWidth] px either side of a ray crosses in year [k]. */
-    private fun rayMask(rays: List<Ray>, k: Int, ts: FloatArray, radii: FloatArray, halfWidth: Float, stagger: Float): BooleanArray {
+    /** The angle of [ray] round band [b]'s centre: each stem turns the rays its own way, so they don't line up. */
+    private fun rayAngle(ray: Ray, b: Band) = (ray.angle + b.salt * 0.618f).mod(TWO_PI)
+
+    /** Samples of [ts] that a ray hairline [halfWidth] px either side of a ray crosses in band [b]. */
+    private fun rayMask(rays: List<Ray>, b: Band, ts: FloatArray, radii: FloatArray, halfWidth: Float, stagger: Float): BooleanArray {
         val m = ts.size
+        val k = b.k
         val mask = BooleanArray(m)
         for (ray in rays) {
             if (k !in ray.start..ray.end || noise(ray.id, k * 0.7f) <= 0.5f) continue
-            val c = (ray.angle / TWO_PI * m).toInt()
+            val angle = rayAngle(ray, b)
+            val c = (angle / TWO_PI * m).toInt()
             val r = max(radii[c.mod(m)], 1f)
-            val a = ray.angle + stagger * 2 * (noise(ray.id + 5, k * 0.8f) - 0.5f) / r
+            val a = angle + stagger * 2 * (noise(ray.id + 5, k * 0.8f) - 0.5f) / r
             val ci = Math.round(a / TWO_PI * m)
             val span = (halfWidth * m / (TWO_PI * r)).toInt()
             for (i in ci - span..ci + span) mask[i.mod(m)] = true
@@ -301,9 +337,9 @@ class WoodCut : ProcessingAppK() {
      * hairlines, flecks and cracks break the lines.
      */
     private fun concentric(
-        s: Concentric, rings: List<FloatArray>, bands: List<Band>, bark: Band?, bins: Array<MutableList<Cut>>, earlyOff: Float,
+        s: Concentric, radii: FloatArray, bands: List<Band>, bark: Band?, cuts: Cuts, earlyOff: Float,
     ): Print {
-        val rays = if (s.rayLines > 0f) growRays(rings, lerp(300f, 15f, s.rayLines)) else listOf()
+        val rays = if (s.rayLines > 0f) growRays(radii, lerp(300f, 15f, s.rayLines)) else listOf()
         fun fill(b: Band): List<List<FloatArray>> {
             val out = mutableListOf<List<FloatArray>>()
             val ts = bandAngles(b, 1.5f)
@@ -311,18 +347,18 @@ class WoodCut : ProcessingAppK() {
             val rOut = FloatArray(m) { ringAt(b.outer, ts[it]) }
             val start = FloatArray(m) { darkStart(b, ts[it], s.groove, earlyOff) }
             val spacing = FloatArray(m) { i ->
-                val x = center.x + rOut[i] * cos(ts[i])
-                val y = center.y + rOut[i] * sin(ts[i])
+                val x = b.cx + rOut[i] * cos(ts[i])
+                val y = b.cy + rOut[i] * sin(ts[i])
                 val heavy = constrain((noise(x * 0.004f + 1500, y * 0.004f + 1500) - 0.35f) / 0.3f, 0f, 1f)
                 s.lineSpacing * (1 + 1.6f * s.heavyInk * (1 - heavy))
             }
-            val gap = if (b.bark) BooleanArray(m) else rayMask(rays, b.k, ts, rOut, 0.5f, 4f)
+            val gap = if (b.bark) BooleanArray(m) else rayMask(rays, b, ts, rOut, 0.5f, 4f)
             val fleck = s.flecking * if (b.bark) 1.8f else 1f
             for (line in 0 until 200) {
                 val r = FloatArray(m) { rOut[it] - s.lineWeight / 2 - line * spacing[it] }
                 if ((0 until m).none { r[it] > start[it] }) break
                 val mask = BooleanArray(m) { i ->
-                    r[i] > start[i] && !gap[i] && !hit(bins, ts[i], r[i]) &&
+                    r[i] > start[i] && !gap[i] && !hit(cuts, b, ts[i], r[i]) &&
                         !(fleck > 0f && noise(ts[i] * r[i] * 0.08f + 300, r[i] * 0.7f + b.k * 13f) > 1 - 0.4f * fleck)
                 }
                 for (run in runs(mask)) {
@@ -332,7 +368,7 @@ class WoodCut : ProcessingAppK() {
                     var q = 0
                     for (i in run) {
                         val j = i % m
-                        pts[q++] = center.x + r[j] * cos(ts[j]); pts[q++] = center.y + r[j] * sin(ts[j])
+                        pts[q++] = b.cx + r[j] * cos(ts[j]); pts[q++] = b.cy + r[j] * sin(ts[j])
                     }
                     if (closed) { pts[q++] = pts[0]; pts[q] = pts[1] }
                     out.add(listOf(pts))
@@ -351,57 +387,60 @@ class WoodCut : ProcessingAppK() {
      * back into the earlywood like a comb; specks and cracks cut strokes short.
      */
     private fun radial(
-        s: Radial, rings: List<FloatArray>, bands: List<Band>, bark: Band?, bins: Array<MutableList<Cut>>, earlyOff: Float,
+        s: Radial, radii: FloatArray, bands: List<Band>, bark: Band?, cuts: Cuts, earlyOff: Float,
     ): Print {
-        val rays = growRays(rings, s.raySpacing)
+        val rays = growRays(radii, s.raySpacing)
         val wood = mutableListOf<FloatArray>()
         for (b in bands) {
-            val gaps = rayGaps(rays, b.k, b.outer, s.tickWeight)
-            strokesAround(b.outer, s.tickWeight, gaps, wood, { t ->
+            val gaps = rayGaps(rays, b, s.tickWeight)
+            strokesAround(b, s.tickWeight, gaps, wood, { t ->
                 val dark0 = darkStart(b, t, s.earlywood, earlyOff)
                 val rOut = ringAt(b.outer, t)
                 // the comb: fibres of latewood reaching back into the earlywood by different amounts
-                val comb = constrain((noise(t * rOut * 0.45f + b.k * 7.3f, b.k * 1.7f) - 0.35f) * 1.8f, 0f, 1f) * 0.7f
+                val comb = constrain((noise(t * rOut * 0.45f + b.k * 7.3f + b.salt, b.k * 1.7f) - 0.35f) * 1.8f, 0f, 1f) * 0.7f
                 val fibre = if (random(1f) < 0.015f * s.fray) random(0.3f, 0.9f) else 0f
                 val start = dark0 + s.fray * (rOut - dark0) * min(0.95f, comb + fibre)
                 val end = rOut - 0.2f
                 if (end - start < 0.4f) null else start to end
-            }) { t, r -> hit(bins, t, r) || speckled(t, r, b.k, s.speckle) }
+            }) { t, r -> hit(cuts, b, t, r) || speckled(t, r, b.k, s.speckle) }
         }
         val barkLines = mutableListOf<FloatArray>()
         if (bark != null) {
-            strokesAround(bark.outer, s.tickWeight, listOf(), barkLines, { t ->
+            strokesAround(bark, s.tickWeight, listOf(), barkLines, { t ->
                 val start = ringAt(bark.inner, t)
                 val end = ringAt(bark.outer, t)
                 if (end - start < 0.5f) null else start to end
             }) { t, r ->
-                val x = center.x + r * cos(t)
-                val y = center.y + r * sin(t)
-                noise(x * 0.3f + 900, y * 0.3f + 900) > 0.66f - 0.12f * s.speckle || hit(bins, t, r)
+                val x = bark.cx + r * cos(t)
+                val y = bark.cy + r * sin(t)
+                noise(x * 0.3f + 900, y * 0.3f + 900) > 0.66f - 0.12f * s.speckle || hit(cuts, bark, t, r)
             }
         }
         return Print(wood.map { listOf(it) }, barkLines.map { listOf(it) }, s.tickWeight, false)
     }
 
-    /** Year [k]'s ray gaps as sorted angular intervals, about a stroke wide, staggered a little year to year. */
-    private fun rayGaps(rays: List<Ray>, k: Int, ring: FloatArray, pen: Float): List<Pair<Float, Float>> =
-        rays.filter { k in it.start..it.end && noise(it.id, k * 0.7f) > 0.5f }.map {
-            val r = max(ringAt(ring, it.angle), 1f)
-            val a = it.angle + 6f * (noise(it.id + 5, k * 0.8f) - 0.5f) * 2 / r
+    /** Band [b]'s ray gaps as sorted angular intervals, about a stroke wide, staggered a little year to year. */
+    private fun rayGaps(rays: List<Ray>, b: Band, pen: Float): List<Pair<Float, Float>> =
+        rays.filter { b.k in it.start..it.end && noise(it.id, b.k * 0.7f) > 0.5f }.map {
+            val angle = rayAngle(it, b)
+            val r = max(ringAt(b.outer, angle), 1f)
+            val k = b.k
+            val a = angle + 6f * (noise(it.id + 5, k * 0.8f) - 0.5f) * 2 / r
             val hw = (0.5f * pen + 0.3f) / r
             (a - hw).mod(TWO_PI) to (a - hw).mod(TWO_PI) + 2 * hw
         }.sortedBy { it.first }
 
     /**
-     * Walks once round [ring] in steps of [pen] px, asking [stroke] for the radial extent of the ink
+     * Walks once round band [b]'s outer ring in steps of [pen] px, asking [stroke] for the radial extent of the ink
      * at each angle (null for none) and leaving out the angles in [gaps]. [white] says where a
      * stroke is cut short. Unbroken runs of strokes are joined into zigzags, one polyline each,
      * going out along one stroke, a step along the edge, back in along the next.
      */
     private fun strokesAround(
-        ring: FloatArray, pen: Float, gaps: List<Pair<Float, Float>>, out: MutableList<FloatArray>,
+        b: Band, pen: Float, gaps: List<Pair<Float, Float>>, out: MutableList<FloatArray>,
         stroke: (Float) -> Pair<Float, Float>?, white: (Float, Float) -> Boolean,
     ) {
+        val ring = b.outer
         var zig = mutableListOf<Float>()
         var outward = true
         fun flush() {
@@ -410,28 +449,28 @@ class WoodCut : ProcessingAppK() {
             outward = true
         }
         fun add(t: Float, r: Float) {
-            zig.add(center.x + r * cos(t)); zig.add(center.y + r * sin(t))
+            zig.add(b.cx + r * cos(t)); zig.add(b.cy + r * sin(t))
         }
         // gaps that wrap past 2π also cover the start of the circle
         val allGaps = gaps + gaps.filter { it.second > TWO_PI }.map { it.first - TWO_PI to it.second - TWO_PI }
         var t = 0f
         while (t < TWO_PI) {
             val r = max(ringAt(ring, t), 0.5f)
-            val inGap = allGaps.any { (a, b) -> t in a..b }
+            val inGap = allGaps.any { (lo, hi) -> t in lo..hi }
             val extent = if (inGap) null else stroke(t)
             if (extent == null) {
                 flush()
             } else {
                 val pieces = split(t, extent.first, extent.second, white)
                 if (pieces.size == 1 && pieces[0].second - pieces[0].first > 0.3f) {
-                    val (a, b) = pieces[0]
-                    if (outward) { add(t, a); add(t, b) } else { add(t, b); add(t, a) }
+                    val (lo, hi) = pieces[0]
+                    if (outward) { add(t, lo); add(t, hi) } else { add(t, hi); add(t, lo) }
                     outward = !outward
                 } else {
                     // cut by something white: these pieces stand alone
                     flush()
-                    for ((a, b) in pieces) if (b - a > 0.3f) out.add(floatArrayOf(
-                        center.x + a * cos(t), center.y + a * sin(t), center.x + b * cos(t), center.y + b * sin(t)))
+                    for ((lo, hi) in pieces) if (hi - lo > 0.3f) out.add(floatArrayOf(
+                        b.cx + lo * cos(t), b.cy + lo * sin(t), b.cx + hi * cos(t), b.cy + hi * sin(t)))
                 }
             }
             t += pen / r
@@ -466,9 +505,9 @@ class WoodCut : ProcessingAppK() {
      * that's whole all the way round is an outline with a hole.
      */
     private fun shapes(
-        s: Shapes, rings: List<FloatArray>, bands: List<Band>, bark: Band?, bins: Array<MutableList<Cut>>, earlyOff: Float,
+        s: Shapes, radii: FloatArray, bands: List<Band>, bark: Band?, cuts: Cuts, earlyOff: Float,
     ): Print {
-        val rays = if (s.breaks > 0f) growRays(rings, lerp(500f, 25f, s.breaks)) else listOf()
+        val rays = if (s.breaks > 0f) growRays(radii, lerp(500f, 25f, s.breaks)) else listOf()
         fun fill(b: Band): List<List<FloatArray>> {
             val ts = bandAngles(b, 1f)
             val m = ts.size
@@ -482,12 +521,12 @@ class WoodCut : ProcessingAppK() {
                 val w = outer[i] - d0
                 d0 + wobble * 0.3f * w * (noise(ts[i] * mean * 0.05f + 99 + b.k * 3.3f, b.k * 0.9f) - 0.35f)
             }
-            val gap = if (b.bark) BooleanArray(m) else rayMask(rays, b.k, ts, outer, 0.7f, 3f)
+            val gap = if (b.bark) BooleanArray(m) else rayMask(rays, b, ts, outer, 0.7f, 3f)
             val mask = BooleanArray(m) { i ->
-                outer[i] - inner[i] > max(s.minBand, 0.3f) && !gap[i] && !hit(bins, ts[i], (outer[i] + inner[i]) / 2)
+                outer[i] - inner[i] > max(s.minBand, 0.3f) && !gap[i] && !hit(cuts, b, ts[i], (outer[i] + inner[i]) / 2)
             }
             fun point(r: Float, t: Float, pts: FloatArray, q: Int) {
-                pts[q] = center.x + r * cos(t); pts[q + 1] = center.y + r * sin(t)
+                pts[q] = b.cx + r * cos(t); pts[q + 1] = b.cy + r * sin(t)
             }
             return runs(mask).mapNotNull { run ->
                 val len = run.last - run.first + 1
@@ -518,31 +557,104 @@ class WoodCut : ProcessingAppK() {
     // ---- the tree
 
     /**
-     * The rings, unscaled: ring 0 is the pith, ring k the outer edge of year k. Each year adds its
-     * width times a growth factor per direction (eccentric lean, lobes, a little wobble, folds) that
-     * is never below 0.12, so rings never touch and every shape builds up year on year: a fold that
-     * slows growth along a line becomes a kink in every ring after it. With [foldFlow] 0 a fold
-     * slows growth in a V, which piles up into a sharp crease; towards 1 it's a raised cosine up to
-     * three times as wide, with no corners, and every new ring is smoothed over up to ~2° of arc,
-     * so the rings dip in a smooth trough instead.
+     * The stems, unscaled, the trunk's centre at the origin; the last one holds the outer rings. With
+     * one pith that's all of them. With several, each pith grows its own stem up to the merge year,
+     * pressed against the others: a wall halfway between two piths (nearer the weaker one) that its
+     * rings crowd up against without touching, leaving a white seam. Then the trunk's rings grow
+     * round the outline of them all, filling the notches between the stems over the first years.
      */
-    private fun growRings(p: TreeParams, foldFlow: Float): List<FloatArray> {
-        val lean0 = random(TWO_PI)
-        val lobeOff = random(1000f)
-        class Fold(val angle: Float, val from: Int, val depth: Float, val halfWidth: Float)
-        // only inward: an outward one grows into a spike over the years
-        val foldList = List((p.folds * 3 * random(0.5f, 1.3f)).toInt()) {
-            Fold(random(TWO_PI), (p.years * random(0.15f, 0.7f)).toInt(), random(0.3f, 0.85f) * p.folds, random(0.025f, 0.08f))
-        }
+    private fun growTree(p: TreeParams, foldFlow: Float): List<Stem> {
         val widths = FloatArray(p.years) { i ->
             val age = lerp(1f, exp(-3f * i / p.years), p.taper)
             val climate = max(0.25f, 1 + 1.2f * (noise(1000 + i * 0.25f) - 0.5f))
             val start = 0.5f + 0.5f * min(1f, i / 3f)  // the first rings round the pith are narrow
             age * climate * start
         }
-        val rings = mutableListOf(FloatArray(n))
-        for (i in 0 until p.years) {
-            val lean = lean0 + 3f * (noise(4000 + i * 0.03f) - 0.5f)
+        if (p.piths <= 1) return listOf(Stem(0f, 0f, growRings(p, foldFlow, FloatArray(n), 0, p.years, widths, 0f, null, false), 0, 0f))
+
+        val merge = (p.years * p.pithMerge).toInt().coerceIn(2, p.years - 2)
+        val reach = widths.take(merge).sum()  // about a stem's radius at the merge
+        val vigor = FloatArray(p.piths) { if (it == 0) 1f else random(0.65f, 1f) }
+        val a0 = random(TWO_PI)
+        val piths = List(p.piths) { i ->
+            val a = a0 + TWO_PI * i / p.piths + if (p.piths > 2) random(-0.3f, 0.3f) else 0f
+            // close enough that the stems press together a little before the merge
+            val d = reach * vigor[i] * if (p.piths == 2) 0.9f else 1.05f
+            PVector(d * cos(a), d * sin(a))
+        }
+        val seam = 0.4f
+        val stems = piths.mapIndexed { i, c ->
+            val wall = FloatArray(n) { j ->
+                var w = Float.POSITIVE_INFINITY
+                for (q in piths.indices) {
+                    if (q == i) continue
+                    val dx = piths[q].x - c.x
+                    val dy = piths[q].y - c.y
+                    val facing = cos(angle(j) - atan2(dy, dx))
+                    if (facing > 1e-3f) w = min(w, sqrt(dx * dx + dy * dy) * vigor[i] / (vigor[i] + vigor[q]) / facing)
+                }
+                w - seam
+            }
+            val salt = 137f * (i + 1)
+            val own = FloatArray(merge) { widths[it] * vigor[i] }
+            Stem(c.x, c.y, growRings(p, foldFlow, FloatArray(n), 0, merge, own, salt, wall, false), 0, salt)
+        }
+        val trunk = growRings(p, foldFlow, outline(stems), merge, p.years, widths, 911f, null, true)
+        return stems + Stem(0f, 0f, trunk, merge, 911f)
+    }
+
+    /** The outer outline of [stems] as radii round the origin: the furthest ring point in each direction. */
+    private fun outline(stems: List<Stem>): FloatArray {
+        val out = FloatArray(n) { -1f }
+        val sub = 4
+        for (s in stems) {
+            val r = s.rings.last()
+            for (j in 0 until n * sub) {
+                val t = TWO_PI * j / (n * sub)
+                val rr = ringAt(r, t)
+                val x = s.cx + rr * cos(t)
+                val y = s.cy + rr * sin(t)
+                val bin = Math.round(atan2(y, x) / TWO_PI * n).mod(n)
+                out[bin] = max(out[bin], sqrt(x * x + y * y))
+            }
+        }
+        // any direction no stem reached: between its neighbours
+        for (j in 0 until n) {
+            if (out[j] >= 0f) continue
+            var a = 1
+            while (out[(j - a).mod(n)] < 0f) a++
+            var b = 1
+            while (out[(j + b).mod(n)] < 0f) b++
+            out[j] = lerp(out[(j - a).mod(n)], out[(j + b).mod(n)], a / (a + b).toFloat())
+        }
+        return out
+    }
+
+    /**
+     * Years [from] until [to] of rings, unscaled, round [start] (ring 0: the pith, or the outline of
+     * the stems for the trunk's rings), each year's outer edge after it. Each year adds [widths] at
+     * that year times a growth factor per direction (eccentric lean, lobes, a little wobble, folds)
+     * that is never below 0.12, so rings never touch and every shape builds up year on year: a fold
+     * that slows growth along a line becomes a kink in every ring after it. With [foldFlow] 0 a fold
+     * slows growth in a V, which piles up into a sharp crease; towards 1 it's a raised cosine up to
+     * three times as wide, with no corners, and every new ring is smoothed over up to ~2° of arc, so
+     * the rings dip in a smooth trough instead. [salt] offsets the noise. Rings crowd up against
+     * [wall] (radii, infinite where open) without reaching it; with [fill], the first rings fill in
+     * the notches of [start].
+     */
+    private fun growRings(
+        p: TreeParams, foldFlow: Float, start: FloatArray, from: Int, to: Int, widths: FloatArray, salt: Float, wall: FloatArray?, fill: Boolean,
+    ): List<FloatArray> {
+        val lean0 = random(TWO_PI)
+        val lobeOff = random(1000f)
+        class Fold(val angle: Float, val from: Int, val depth: Float, val halfWidth: Float)
+        // only inward: an outward one grows into a spike over the years
+        val foldList = List((p.folds * 3 * random(0.5f, 1.3f) * (to - from) / p.years).toInt()) {
+            Fold(random(TWO_PI), from + ((to - from) * random(0.15f, 0.7f)).toInt(), random(0.3f, 0.85f) * p.folds, random(0.025f, 0.08f))
+        }
+        val rings = mutableListOf(start)
+        for (i in from until to) {
+            val lean = lean0 + 3f * (noise(4000 + salt + i * 0.03f) - 0.5f)
             val prev = rings.last()
             // the noise's finer octaves would add small bumps that drift slowly, so they'd pile up year on
             // year into a jagged star: smooth them out round the ring, keeping only the broad lobes
@@ -557,7 +669,7 @@ class WoodCut : ProcessingAppK() {
                     (1 + p.lobes * 1.5f * lobe[j]) *
                     // fresh each year so it averages out; at most ~3% of the radius, so the bumps (~40 round
                     // the ring) stay gentle on the small rings round the pith, which every later ring inherits
-                    (1 + 0.3f * min(1f, 0.2f * prev[j] / widths[i]) * (noise(50 + c * 6f, 50 + s * 6f, i * 0.9f) - 0.5f))
+                    (1 + 0.3f * min(1f, 0.2f * prev[j] / widths[i]) * (noise(50 + salt + c * 6f, 50 + s * 6f, i * 0.9f) - 0.5f))
                 for (f in foldList) {
                     if (i < f.from) continue
                     val d = abs((t - f.angle + PI).mod(TWO_PI) - PI)
@@ -574,6 +686,24 @@ class WoodCut : ProcessingAppK() {
             if (k > 0) {
                 val smooth = circularBlur(circularBlur(ring, k), k)
                 for (j in 0 until n) ring[j] = max(smooth[j], prev[j] + widths[i] * 0.12f)
+            }
+            if (fill) {
+                // grow faster in the notches, less so each year
+                // and round off the steps where the outline jumps from one stem to the next, which would
+                // otherwise run out through every ring as a crease
+                val rate = 0.7f * exp(-(i - from) / max(4f, 0.2f * (to - from)))
+                val hull = circularBlur(circularBlur(ring, n / 20), n / 20)
+                val ks = max(1, (n * 0.02f * rate).toInt())
+                val soft = circularBlur(circularBlur(ring, ks), ks)
+                for (j in 0 until n) ring[j] = max(max(soft[j], prev[j] + widths[i] * 0.12f), lerp(ring[j], hull[j], rate))
+            }
+            if (wall != null) {
+                // the closer to the wall, the less of the growth gets through
+                for (j in 0 until n) {
+                    val room = wall[j] - prev[j]
+                    if (!room.isFinite()) continue
+                    ring[j] = prev[j] + if (room > 0f) room * (1 - exp(-(ring[j] - prev[j]) / room)) else 0.01f * widths[i]
+                }
             }
             rings.add(ring)
         }
@@ -594,13 +724,13 @@ class WoodCut : ProcessingAppK() {
     }
 
     /**
-     * Ray hairlines: enough of them that there's one every [spacing] px round each ring, new ones
+     * Ray hairlines: enough of them that there's one every [spacing] px round each year's mean radius [radii], new ones
      * starting as the rings grow, each living 2–12 years and showing in only some of them.
      */
-    private fun growRays(rings: List<FloatArray>, spacing: Float): List<Ray> {
+    private fun growRays(radii: FloatArray, spacing: Float): List<Ray> {
         val rays = mutableListOf<Ray>()
-        for (k in 1 until rings.size) {
-            val need = (TWO_PI * rings[k].average().toFloat() / spacing).toInt()
+        for (k in 1 until radii.size) {
+            val need = (TWO_PI * radii[k] / spacing).toInt()
             val alive = rays.count { it.end >= k }
             repeat(need - alive) {
                 rays.add(Ray(random(TWO_PI), k, k + random(2f, 12f).toInt(), 20000f + rays.size * 3.7f))
@@ -611,17 +741,19 @@ class WoodCut : ProcessingAppK() {
 
     /**
      * The white cuts, more of them with [cracks]: drying checks from the bark (some deep), the odd
-     * wide channel, a star at the pith, and lens-shaped ray flecks with [flecks]. The flecks come
+     * wide channel, a star at each pith, and lens-shaped ray flecks with [flecks]. The flecks come
      * last, so they don't change the rest.
      */
-    private fun growCuts(cracks: Float, flecks: Float, rings: List<FloatArray>, trunkR: Float, barkPx: Float): List<Cut> {
+    private fun growCuts(cracks: Float, flecks: Float, stems: List<Stem>, trunkR: Float, barkPx: Float): Cuts {
+        val trunk = stems.last()
+        val origins = mutableListOf(PVector(trunk.cx, trunk.cy))
         val cuts = mutableListOf<Cut>()
         var id = 30000f
-        fun add(angle: Float, r0: Float, r1: Float, width: Float, wander: Float, shape: Shape) {
-            cuts.add(Cut(angle.mod(TWO_PI), r0, r1, width, wander, shape, id))
+        fun add(angle: Float, r0: Float, r1: Float, width: Float, wander: Float, shape: Shape, origin: Int = 0) {
+            cuts.add(Cut(angle.mod(TWO_PI), r0, r1, width, wander, shape, id, origin))
             id += 17f
         }
-        val edge = rings.last().max() + barkPx * 2 + 4f
+        val edge = trunk.rings.last().max() + barkPx * 2 + 4f
         repeat((cracks * random(4f, 14f)).toInt()) {
             val deep = prob(0.2f)
             val len = trunkR * if (deep) random(0.3f, 0.9f) else random(0.04f, 0.2f)
@@ -630,11 +762,15 @@ class WoodCut : ProcessingAppK() {
         if (prob(cracks * 0.35f)) {
             add(random(TWO_PI), trunkR * random(0f, 0.3f), edge, random(6f, 16f) * trunkR / 400f, trunkR * 0.06f, Shape.CHANNEL)
         }
-        if (prob(0.3f + 0.6f * cracks)) {
+        // the piths: the trunk's own with one stem, else each stem's
+        for (s in if (stems.size == 1) stems else stems.dropLast(1)) {
+            if (!prob(0.3f + 0.6f * cracks)) continue
+            val origin = if (s === trunk) 0 else origins.size.also { origins.add(PVector(s.cx, s.cy)) }
+            val r = s.rings.last().average().toFloat()
             val count = 2 + random(4f).toInt()
             val a0 = random(TWO_PI)
             repeat(count) { i ->
-                add(a0 + TWO_PI * i / count + random(-0.5f, 0.5f), 0f, trunkR * random(0.05f, 0.5f), random(1f, 2.5f), trunkR * 0.01f, Shape.STAR)
+                add(a0 + TWO_PI * i / count + random(-0.5f, 0.5f), 0f, r * random(0.05f, 0.5f), random(1f, 2.5f), r * 0.01f, Shape.STAR, origin)
             }
         }
         repeat((flecks * trunkR * trunkR / 300f).toInt()) {
@@ -642,7 +778,7 @@ class WoodCut : ProcessingAppK() {
             val len = random(6f, 45f) * trunkR / 400f
             add(random(TWO_PI), rc - len / 2, rc + len / 2, random(1.2f, 4f) * trunkR / 400f, 0.5f, Shape.LENS)
         }
-        return cuts
+        return Cuts(origins, origins.indices.map { o -> binCuts(cuts.filter { it.origin == o }) })
     }
 
     /** Cuts by angular bin, each in every bin it can reach, for a quick lookup. */
@@ -658,7 +794,22 @@ class WoodCut : ProcessingAppK() {
         return bins
     }
 
-    /** Whether the point at angle [t], radius [r] is inside a cut. */
+    /** Whether the point at angle [t], radius [r] round band [b]'s centre is inside a cut. */
+    private fun hit(cuts: Cuts, b: Band, t: Float, r: Float): Boolean {
+        for (o in cuts.origins.indices) {
+            val org = cuts.origins[o]
+            if (org.x == b.cx && org.y == b.cy) {
+                if (hit(cuts.bins[o], t, r)) return true
+                continue
+            }
+            val dx = b.cx + r * cos(t) - org.x
+            val dy = b.cy + r * sin(t) - org.y
+            if (hit(cuts.bins[o], atan2(dy, dx), sqrt(dx * dx + dy * dy))) return true
+        }
+        return false
+    }
+
+    /** Whether the point at angle [t], radius [r] round the bins' origin is inside a cut. */
     private fun hit(bins: Array<MutableList<Cut>>, t: Float, r: Float): Boolean {
         for (c in bins[floor(t.mod(TWO_PI) / TWO_PI * CUT_BINS).mod(CUT_BINS)]) {
             if (r < c.r0 || r > c.r1) continue
