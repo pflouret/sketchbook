@@ -52,9 +52,9 @@ class WoodCut : ProcessingAppK() {
     // 2: radial strokes
     private var tickWeight: Float by LazyGuiControlDelegate("slider", "radial", 1.2f, 0.3f, 4f)  // pen width, and px between strokes
     private var earlywood: Float by LazyGuiControlDelegate("slider", "radial", 0.35f, 0.05f, 0.8f)  // white share of each ring
-    private var fray: Float by LazyGuiControlDelegate("slider", "radial", 0.5f, 0f, 1f)  // ragged inner edge of the dark bands
+    private var fray: Float by LazyGuiControlDelegate("slider", "radial", 0.5f, 0f, 3f)  // ragged inner edge of the dark bands
     private var raySpacing: Float by LazyGuiControlDelegate("slider", "radial", 12f, 3f, 100f)  // px of ring between ray hairlines (brick length)
-    private var flecks: Float by LazyGuiControlDelegate("slider", "radial", 0f, 0f, 1f)  // lens-shaped white ray flecks, as in oak
+    private var flecks: Float by LazyGuiControlDelegate("slider", "radial", 0.1f, 0f, 3f)  // lens-shaped white ray flecks, as in oak
     private var speckle: Float by LazyGuiControlDelegate("slider", "radial", 0.3f, 0f, 1f)  // white specks in the ink
 
     // 3: closed shapes
