@@ -37,9 +37,10 @@ class DunesRE : ProcessingAppK() {
     private var upward: Boolean by LazyGuiControlDelegate("toggle", "heading", true)  // headings from -wrap to 0 instead of 0 to wrap
     private var rotation: Float by LazyGuiControlDelegate("slider", "heading", 0f, -180f, 180f)  // degrees, turns every heading
 
-    private var trailCount: Int by LazyGuiControlDelegate("sliderInt", "trails", 5000, 10, 50000)
+    private var trailCount: Int by LazyGuiControlDelegate("sliderInt", "trails", 2000, 10, 50000)
     private var trailsPerFrame: Int by LazyGuiControlDelegate("sliderInt", "trails", 30, 1, 2000)
     private var step: Float by LazyGuiControlDelegate("slider", "trails", 1f, 0.2f, 10f)  // px per move
+    private var densityCap: Int by LazyGuiControlDelegate("sliderInt", "trails", 20, 1, 500)  // trails through a pixel before agents stop there, about; 500 = no limit
     private var lineWeight: Float by LazyGuiControlDelegate("slider", "trails", 0.8f, 0.1f, 4f)
     private var lineAlpha: Int by LazyGuiControlDelegate("sliderInt", "trails", 12, 1, 255)
 
@@ -47,6 +48,7 @@ class DunesRE : ProcessingAppK() {
     private data class Field(
         val octaves: Int, val falloff: Float, val noiseWidth: Float, val noiseHeight: Float,
         val gain: Float, val offset: Float, val wrap: Float, val upward: Boolean, val rotation: Float, val step: Float,
+        val densityCap: Int,
         val width: Int, val height: Int,
     )
 
@@ -58,6 +60,8 @@ class DunesRE : ProcessingAppK() {
 
     // only touched in draw(); key events just leave a request
     private val trails = mutableListOf<FloatArray>()  // x, y, x, y...
+    private var density = IntArray(0)  // how many of the trails cross each pixel
+    private var densityStamp = IntArray(0)  // the last trail to count in each pixel, so it counts once
     private var grownWith: Field? = null
     private var drawnWith: Pair<Float, Int>? = null
     private var drawn = 0  // how many of the trails are on the canvas
@@ -89,19 +93,22 @@ class DunesRE : ProcessingAppK() {
             grownWith = null
         }
         val field = Field(
-            octaves, falloff, noiseWidth, noiseHeight, gain, offset, wrap, upward, rotation, step, width, height,
+            octaves, falloff, noiseWidth, noiseHeight, gain, offset, wrap, upward, rotation, step, densityCap, width, height,
         )
         if (field != grownWith) {
             resetSeed(false)
             noiseDetail(field.octaves, field.falloff)
             trails.clear()
+            density = IntArray(width * height)
+            densityStamp = IntArray(width * height) { -1 }
             drawnWith = null
             grownWith = field
         }
         val count = trailCount
         if (trails.size > count) {
-            trails.subList(count, trails.size).clear()
-            drawnWith = null
+            // the trails left would be the same, but not the density they leave for new ones: start over
+            grownWith = null
+            return
         }
         repeat(min(trailsPerFrame, count - trails.size)) {
             trails.add(trail(field, random(widthf), random(heightf)))
@@ -167,10 +174,18 @@ class DunesRE : ProcessingAppK() {
         return (if (f.upward) a - f.wrap else a) + radians(f.rotation)
     }
 
-    /** The walk of an agent from [x0], [y0] until it leaves the canvas (or goes round in circles for too long). */
+    /**
+     * The walk of an agent from [x0], [y0] until it leaves the canvas (or goes round in circles for too
+     * long), or reaches a pixel that already has its share of trails through it: about
+     * [Field.densityCap], 0.4-1.6 of it for each agent. Where trails converge they would otherwise
+     * run on side by side and build up hard black lines; this way the agents drop out one by one and
+     * leave a soft fringe of line ends instead.
+     */
     private fun trail(f: Field, x0: Float, y0: Float): FloatArray {
         val maxSteps = (3 * (f.width + f.height) / f.step).toInt()
         val pts = FloatArray(2 * (maxSteps + 1))
+        val cap = if (f.densityCap >= 500) Int.MAX_VALUE else max(1, (f.densityCap * random(0.4f, 1.6f)).toInt())
+        val id = trails.size
         var x = x0
         var y = y0
         var n = 0
@@ -178,7 +193,13 @@ class DunesRE : ProcessingAppK() {
             pts[2 * n] = x
             pts[2 * n + 1] = y
             n++
-            if (x < 0 || x > f.width || y < 0 || y > f.height) break
+            if (x < 0 || x >= f.width || y < 0 || y >= f.height) break
+            val cell = y.toInt() * f.width + x.toInt()
+            if (densityStamp[cell] != id) {
+                if (density[cell] >= cap) break
+                density[cell]++
+                densityStamp[cell] = id
+            }
             val a = heading(f, x, y)
             x += f.step * cos(a)
             y += f.step * sin(a)

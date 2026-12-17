@@ -42,6 +42,11 @@ There is a single noise field, and it drives the kinks too:
 - Folders: "field" (the noise), "heading" (`gain` = how many kink lines, `offset` slides them, `wrap` = size of the
   snap, 2π = no kinks, `rotation`), "trails" (count, step, pen).
 - `Field` holds everything that moves the trails: a change regrows them from the same seed. Pen changes only redraw.
+- `densityCap` (default 20; 500 = off, as in the originals): a per-pixel count of the trails crossing it (each trail
+  once); an agent stops on reaching a pixel at its own cap, 0.4-1.6 × `densityCap`. Softens the hard black lines where
+  trails converge and run side by side, leaving a fringe of line ends. Lowering `trailCount` regrows, since the
+  density left by the removed trails would be stale. Stopping agents that zigzag along a kink contour after a set
+  ride length was tried first and barely changed anything: most of the black is smooth convergence, not trapping.
 - Trails are polylines simplified with Douglas-Peucker (0.1 px), added `trailsPerFrame` at a time to a cached JAVA2D
   canvas (it strokes a whole path at once, so alpha doesn't double up at the joints).
 - Key events only leave volatile requests; `draw()` does the work.
