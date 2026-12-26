@@ -3,7 +3,6 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 Generative-art sketches, mostly built on Processing. There is no top-level build: each directory below is independent.
-Code here is exploratory, and the README says up front that pretty code isn't the aim.
 
 ## Where things are
 
