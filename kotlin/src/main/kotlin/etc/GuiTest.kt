@@ -6,10 +6,6 @@ import p5.ProcessingAppK
 
 class GuiTest : ProcessingAppK() {
 
-    init {
-        loadLatestSaveOnStartup = true
-    }
-
     companion object {
         fun run() = GuiTest().runSketch()
     }

@@ -43,7 +43,6 @@ enum class PaperSize(val size: Size) {
 fun PVector.within(width: Int, height: Int) = x > 0 && x < width && y > 0 && y < height
 
 open class ProcessingAppK : ProcessingApp() {
-    var loadLatestSaveOnStartup = false
     var exportNextFrameSvg = false
     val w2 by object {
         operator fun getValue(thisRef: ProcessingAppK, property: KProperty<*>) = thisRef.width / 2f
@@ -98,7 +97,8 @@ open class ProcessingAppK : ProcessingApp() {
                 .setMainFontSize(10)
                 .setSideFontSize(10)
                 .setAutosaveLockGuardEnabled(false)
-                .setLoadLatestSaveOnStartup(loadLatestSaveOnStartup)
+                .setAutosaveOnExit(false)
+                .setLoadLatestSaveOnStartup(false)
         )
         LayoutStore.setFolderRowClickClosesWindowIfOpen(true)
         LayoutStore.setResizeRectangleSize(11f)
@@ -121,7 +121,12 @@ open class ProcessingAppK : ProcessingApp() {
 
     private fun hideGuiInternalFolders() {
         NodeTree.getAllNodesAsList()
-            .filter { it is FolderNode && it.path.replace("/?$", "/").contains("internal") }
+            .filter {
+                it is FolderNode &&
+                        it.path.replace("/?$", "/").let { path ->
+                            path.contains("internal") || path == "saves"
+                        }
+            }
             .forEach { gui.hide(it.path) }
     }
 
